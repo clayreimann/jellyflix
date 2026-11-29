@@ -32,25 +32,24 @@ class DownloadScreen extends HookConsumerWidget {
           ],
         ),
       ),
-      body: FutureBuilder(
-        future: ref.read(getDownloadsProvider),
-        builder: (context, snapshot) {
-          if (snapshot.hasData && snapshot.data!.isNotEmpty) {
-            return ListView.builder(
-              itemCount: snapshot.data!.length,
-              itemBuilder: (context, index) {
-                return DownloadItemTile(
-                    itemId: snapshot.data![index],
-                    parentBranch: ScreenPaths.downloads);
-              },
-            );
-          } else {
-            return Center(
-              child: Text(AppLocalizations.of(context)!.noDownloads),
-            );
-          }
-        },
-      ),
+      body: switch (ref.watch(getDownloadsProvider)) {
+        AsyncValue(:final value?) when value.isNotEmpty => ListView.builder(
+            itemCount: value.length,
+            itemBuilder: (context, index) {
+              return DownloadItemTile(
+                  // keyed, so a row's state stays with its item when the
+                  // list changes
+                  key: ValueKey(value[index]),
+                  itemId: value[index],
+                  parentBranch: ScreenPaths.downloads);
+            },
+          ),
+        AsyncValue(isLoading: true, hasValue: false) =>
+          const Center(child: CircularProgressIndicator()),
+        _ => Center(
+            child: Text(AppLocalizations.of(context)!.noDownloads),
+          ),
+      },
     );
   }
 }
