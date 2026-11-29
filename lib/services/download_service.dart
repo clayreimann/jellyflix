@@ -239,8 +239,9 @@ class DownloadService {
     if (sourceInfo.transcodingUrl == null) {
       downloadSize = int.parse(
           (await _dio!.head(streamUrl)).headers.value("content-length")!);
+      // the same name _cancelableDownloadDirectStream saves the file under
       path =
-          "$downloadPath${Platform.pathSeparator}${sourceInfo.id}.${sourceInfo.container}";
+          "$downloadPath${Platform.pathSeparator}${_directStreamFileName(streamUrl)}";
     }
 
     var metadata = DownloadMetadata(
@@ -332,9 +333,26 @@ class DownloadService {
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
 
-    return PlaybackInfoResponseSerializer.fromJson(
+    var info = PlaybackInfoResponseSerializer.fromJson(
         await File("$downloadPath${Platform.pathSeparator}playback_info.json")
             .readAsString());
+    // downloaded subtitles are stored as absolute file paths, which can
+    // point at an old app folder (see relocatePath)
+    return info.rebuild((b) {
+      for (int i = 0; i < b.mediaSources.length; i++) {
+        b.mediaSources[i] = b.mediaSources[i].rebuild((ms) {
+          final streams = ms.mediaStreams.build().map((stream) {
+            final url = stream.deliveryUrl;
+            if (url == null || url.startsWith("http")) {
+              return stream;
+            }
+            return stream.rebuild(
+                (st) => st..deliveryUrl = relocatePath(url, downloadDirectory));
+          }).toList();
+          ms.mediaStreams.replace(streams);
+        });
+      }
+    });
   }
 
   Future<String> getMetadataImagePath() async {
@@ -358,8 +376,48 @@ class DownloadService {
             .readAsString();
 
     var metadata = DownloadMetadata.fromJson(json.decode(metadataString));
+    if (metadata.path != null) {
+      metadata.path = relocatePath(metadata.path!, downloadDirectory);
+    }
+    if (metadata.path == null || !await File(metadata.path!).exists()) {
+      // Fall back to the playable file that is actually in the folder.
+      // Downloads made before the direct-stream file name was recorded
+      // correctly stored "<mediaSourceId>.<container>", which doesn't match
+      // the saved file for items with several versions or a container
+      // reported as a list (e.g. "mov,mp4,m4a").
+      metadata.path = await _findPlayableFile(downloadPath) ?? metadata.path;
+    }
 
     return metadata;
+  }
+
+  /// Downloads store absolute file paths, but iOS gives the app a new data
+  /// folder (a new container id) when the app is updated or reinstalled, so
+  /// a stored path can point at a folder that no longer exists. This maps a
+  /// stored path onto the current downloads folder.
+  @visibleForTesting
+  static String relocatePath(String storedPath, String downloadDirectory) {
+    if (storedPath.startsWith(downloadDirectory)) return storedPath;
+    const marker = "/jellyflix/downloads/";
+    final normalized = storedPath.replaceAll("\\", "/");
+    final index = normalized.lastIndexOf(marker);
+    if (index == -1) return storedPath;
+    final relative = normalized.substring(index + marker.length);
+    return "$downloadDirectory${Platform.pathSeparator}${relative.replaceAll("/", Platform.pathSeparator)}";
+  }
+
+  Future<String?> _findPlayableFile(String downloadPath) async {
+    final main = File("$downloadPath${Platform.pathSeparator}main.m3u8");
+    if (await main.exists()) return main.path;
+    final dir = Directory(downloadPath);
+    if (!await dir.exists()) return null;
+    await for (var entity in dir.list()) {
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (entity is File && name.startsWith("$itemId.")) {
+        return entity.path;
+      }
+    }
+    return null;
   }
 
   Future<void> resumeDownload() async {
@@ -647,6 +705,14 @@ class DownloadService {
     }
   }
 
+  /// The file name a direct-stream download is saved under:
+  /// `<itemId>.<extension of the stream URL>`.
+  String _directStreamFileName(String streamUrl) {
+    var fileExtension =
+        streamUrl.split("/").last.split("?").first.split(".").last;
+    return "$itemId.$fileExtension";
+  }
+
   downloadDirectStream(String streamUrl) async {
     _download = CancelableOperation.fromFuture(
       _cancelableDownloadDirectStream(streamUrl),
@@ -661,8 +727,7 @@ class DownloadService {
   _cancelableDownloadDirectStream(String streamUrl) async {
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
-    var fileExtension =
-        streamUrl.split("/").last.split("?").first.split(".").last;
+    var fileName = _directStreamFileName(streamUrl);
 
     logger.verbose("Downloads: Download directory: $downloadPath");
 
@@ -670,7 +735,7 @@ class DownloadService {
       await FlutterDownloader.enqueue(
         url: streamUrl,
         savedDir: downloadPath,
-        fileName: "$itemId.$fileExtension",
+        fileName: fileName,
         showNotification: false,
         openFileFromNotification: false,
         headers: _api.headers,
@@ -682,8 +747,7 @@ class DownloadService {
       var contentLength =
           int.parse(downloadInfo.headers.value("content-length")!);
 
-      var localFilePath =
-          "$downloadPath${Platform.pathSeparator}$itemId.$fileExtension";
+      var localFilePath = "$downloadPath${Platform.pathSeparator}$fileName";
       var localFile = File(localFilePath);
 
       // write temp_download_data to file

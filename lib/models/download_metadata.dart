@@ -9,7 +9,10 @@ class DownloadMetadata {
   final String? seriesId;
   final int? indexNumber;
   final int? parentIndexNumber;
-  final String? path;
+
+  /// Absolute path of the playable file. Mapped onto the current app folder
+  /// when read (see DownloadService.relocatePath).
+  String? path;
   final int? downloadSize;
 
   DownloadMetadata({
