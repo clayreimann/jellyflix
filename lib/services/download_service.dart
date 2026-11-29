@@ -287,8 +287,7 @@ class DownloadService {
         .toJson();
 
     // write metadata to file
-    await _writeAtomically(
-        "$downloadPath${Platform.pathSeparator}metadata.json",
+    await writeAtomically("$downloadPath${Platform.pathSeparator}metadata.json",
         jsonEncode(metadata));
     // the item now has metadata, so it can be listed
     _notifyChanged();
@@ -355,7 +354,7 @@ class DownloadService {
     });
 
     // write playback info to file
-    await _writeAtomically(
+    await writeAtomically(
         "$downloadPath${Platform.pathSeparator}playback_info.json",
         PlaybackInfoResponseSerializer.toJson(updatedInfo));
   }
@@ -548,13 +547,8 @@ class DownloadService {
     if (tasks != null && tasks.isNotEmpty) {
       // Only tasks that stopped. Running and enqueued tasks are still on
       // their way; re-enqueueing them downloaded every segment twice.
-      var failedTasks = tasks
-          .where((element) =>
-              element.status == DownloadTaskStatus.failed ||
-              element.status == DownloadTaskStatus.canceled ||
-              element.status == DownloadTaskStatus.paused ||
-              element.status == DownloadTaskStatus.undefined)
-          .toList();
+      var failedTasks =
+          tasks.where((element) => needsRequeue(element.status)).toList();
       if (failedTasks.isNotEmpty) {
         for (var task in failedTasks) {
           logger.verbose(
@@ -570,6 +564,15 @@ class DownloadService {
     }
     // tasks can be empty if all tasks were removed and they haven't been reported correctly by FlutterDownloader
   }
+
+  /// Whether a background task stopped and has to be enqueued again to
+  /// resume. Running and enqueued tasks are still on their way.
+  @visibleForTesting
+  static bool needsRequeue(DownloadTaskStatus status) =>
+      status == DownloadTaskStatus.failed ||
+      status == DownloadTaskStatus.canceled ||
+      status == DownloadTaskStatus.paused ||
+      status == DownloadTaskStatus.undefined;
 
   _enqueueUpdatedDownloadUrl(DownloadTask task) async {
     // Replace the api_key parameter value in the URL with the current user's token, until the next '&'
@@ -608,7 +611,7 @@ class DownloadService {
             prefix + line, "$downloadPath${Platform.pathSeparator}$fileName",
             cancelToken: cancelToken);
         mainM3U = mainM3U.replaceAll(line, fileName);
-        await _writeAtomically(
+        await writeAtomically(
             "$downloadPath${Platform.pathSeparator}main.m3u8", mainM3U);
       } else {}
     }
@@ -736,7 +739,7 @@ class DownloadService {
       await Directory(downloadPath).create(recursive: true);
     }
     var masterM3U = await _dio!.get(streamUrl, cancelToken: cancelToken);
-    await _writeAtomically(
+    await writeAtomically(
         "$downloadPath${Platform.pathSeparator}master.m3u8", masterM3U.data);
     var prefix =
         "${streamUrl.split("/").sublist(0, streamUrl.split("/").length - 1).join("/")}/";
@@ -751,7 +754,7 @@ class DownloadService {
       // The background downloader fetches the segments, so the playlist can
       // point at the local files right away. Written once: rewriting it for
       // every segment let progress checks read a half-written playlist.
-      await _writeAtomically(
+      await writeAtomically(
           playlistPath,
           lines
               .map((line) =>
@@ -777,7 +780,7 @@ class DownloadService {
 
     // Desktop: keep the original playlist and point each line at its local
     // file once it's downloaded; resuming picks up the remaining lines.
-    await _writeAtomically(playlistPath, playlist);
+    await writeAtomically(playlistPath, playlist);
     for (var line in lines) {
       if (line.startsWith("hls1/main")) {
         var fileName = segmentFileName(line);
@@ -785,7 +788,7 @@ class DownloadService {
             prefix + line, "$downloadPath${Platform.pathSeparator}$fileName",
             cancelToken: cancelToken);
         playlist = playlist.replaceFirst(line, fileName);
-        await _writeAtomically(playlistPath, playlist);
+        await writeAtomically(playlistPath, playlist);
       }
     }
   }
@@ -804,7 +807,8 @@ class DownloadService {
   /// Writes via a temporary file and a rename, so a reader (a progress
   /// check, a row loading its metadata) never sees a half-written file.
   /// Each write gets its own temporary name, so two writers never share one.
-  static Future<void> _writeAtomically(String path, String contents) async {
+  @visibleForTesting
+  static Future<void> writeAtomically(String path, String contents) async {
     final tmp = File("$path.${_tmpCounter++}.tmp");
     await tmp.writeAsString(contents, flush: true);
     await tmp.rename(path);
@@ -857,7 +861,7 @@ class DownloadService {
       var localFile = File(localFilePath);
 
       // write temp_download_data to file
-      await _writeAtomically(
+      await writeAtomically(
           "$downloadPath${Platform.pathSeparator}temp_download_data",
           "$streamUrl\n$contentLength\n${localFile.path}");
 

@@ -87,6 +87,10 @@ class FakeApiService implements ApiService {
   }
 
   @override
+  String getStreamUrl(PlaybackInfoResponse playbackInfo) =>
+      "https://server/Videos/${playbackInfo.mediaSources!.first.id}/stream.mkv?Static=true";
+
+  @override
   reportStopPlayback(int positionTicks,
       {String? itemId, String? playSessionId}) async {
     reportStopCalls++;
