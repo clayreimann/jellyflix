@@ -33,7 +33,7 @@ class DownloadService {
   void _notifyChanged() => _changes.add(itemId);
 
   final ApiService _api;
-  late CancelableOperation<void> _download;
+  CancelableOperation<void>? _download;
   late final String itemId;
   late final ConnectivityService connectivityService;
   late final JfxLogger logger;
@@ -632,7 +632,23 @@ class DownloadService {
     }
   }
 
+  /// This item's tasks in the background downloader (Android and iOS),
+  /// including ones from a previous app session.
+  Future<List<DownloadTask>> _tasksForItem() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) return [];
+    return await FlutterDownloader.loadTasksWithRawQuery(
+            query:
+                "SELECT * FROM task WHERE saved_dir LIKE '%downloads${Platform.pathSeparator}$itemId%' OR file_name LIKE '$itemId.%'") ??
+        [];
+  }
+
   Future<void> removeDownload() async {
+    // Stop and forget this item's background tasks, so they don't keep
+    // downloading into (and recreate) the folder removed below
+    for (var task in await _tasksForItem()) {
+      await FlutterDownloader.remove(
+          taskId: task.taskId, shouldDeleteContent: true);
+    }
     // Remove downloaded file
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
@@ -902,14 +918,27 @@ class DownloadService {
       for (var taskId in downloadTaskIds) {
         await FlutterDownloader.cancel(taskId: taskId);
       }
+      // removeDownload below also removes tasks that aren't in
+      // downloadTaskIds: direct-stream tasks and tasks from a previous app
+      // session
+      downloadTaskIds = [];
     }
-    // cancel the latest request
-    cancelToken.cancel();
-    // cancel the future
-    await _download.cancel();
-    await removeDownload();
-    await _api.reportStopPlayback(0, itemId: itemId);
+    // cancel the latest request, and give the next download a fresh token
+    // even if a step below fails
+    final token = cancelToken;
     cancelToken = CancelToken();
+    token.cancel();
+    // cancel the future (there is none if this item hasn't been started or
+    // resumed since the app launched)
+    await _download?.cancel();
+    await removeDownload();
+    try {
+      // ends the transcoding session on the server
+      await _api.reportStopPlayback(0, itemId: itemId);
+    } catch (e) {
+      // offline or the server is gone; the local download is removed anyway
+      logger.warning("Downloads: Could not report stop for $itemId: $e");
+    }
   }
 
   static Future<void> cancelAndDeleteAllDownloads() async {
@@ -919,8 +948,18 @@ class DownloadService {
         await FlutterDownloader.remove(taskId: task.taskId);
       }
     }
-    for (DownloadService instance in _instances.values) {
-      await instance.cancelDownload();
+    // Only items that are downloading need canceling (an instance exists for
+    // every item a download button was shown for); the folder removal below
+    // takes care of the rest. A copy, as the map can change while this
+    // awaits.
+    for (DownloadService instance in _instances.values.toList()) {
+      if (!instance.isDownloading) continue;
+      try {
+        await instance.cancelDownload();
+      } catch (e) {
+        instance.logger.warning(
+            "Downloads: Could not cancel ${instance.itemId}, removing it: $e");
+      }
     }
     // delete all downloads
     var downloadDir = await getDownloadDirectory();

@@ -30,8 +30,11 @@ final getDownloadsProvider =
   return DownloadService.getDownloadedItems();
 });
 
-final cancelAndDeleteDownloadProvider = Provider(
-  (ref) => DownloadService.cancelAndDeleteAllDownloads(),
+/// Cancels and removes every download. A function rather than the future
+/// itself: the provider is created once, so reading a future here ran the
+/// removal only the first time per app launch.
+final cancelAndDeleteDownloadProvider = Provider<Future<void> Function()>(
+  (ref) => DownloadService.cancelAndDeleteAllDownloads,
 );
 
 final downloadProgressProvider = StreamProvider.autoDispose

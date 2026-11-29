@@ -212,7 +212,7 @@ class ProfileScreen extends HookConsumerWidget {
                             title: Text(AppLocalizations.of(context)!
                                 .cancelAndRemoveAllDownloads),
                             onTap: () async {
-                              await ref.read(cancelAndDeleteDownloadProvider);
+                              await ref.read(cancelAndDeleteDownloadProvider)();
                             },
                           ),
                         ],
