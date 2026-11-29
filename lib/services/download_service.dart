@@ -18,6 +18,7 @@ import 'package:jellyflix/navigation/app_router.dart';
 import 'package:jellyflix/providers/scaffold_key.dart';
 import 'package:jellyflix/services/api_service.dart';
 import 'package:jellyflix/services/connectivity_service.dart';
+import 'package:jellyflix/services/locks.dart';
 
 class DownloadService {
   static final Map<String, DownloadService> _instances = {};
@@ -31,6 +32,16 @@ class DownloadService {
   static Stream<String> get changes => _changes.stream;
 
   void _notifyChanged() => _changes.add(itemId);
+
+  /// One lock per item: starting, resuming, canceling and removing a
+  /// download each take several awaited steps on the same folder and
+  /// background tasks, and must not interleave.
+  static final KeyedLocks _locks = KeyedLocks();
+  Future<T> _locked<T>(Future<T> Function() body) => _locks.run(itemId, body);
+
+  /// Every progress check of a finished download ends in completeDownload,
+  /// often several at once (each row and button showing the item).
+  final SingleFlight<void> _completing = SingleFlight();
 
   final ApiService _api;
   CancelableOperation<void>? _download;
@@ -126,12 +137,14 @@ class DownloadService {
       {int? audioStreamIndex,
       int? subtitleStreamIndex,
       required int downloadBitrate}) {
+    final token = cancelToken;
     _download = CancelableOperation.fromFuture(
-      _downloadItem(
-        audioStreamIndex: audioStreamIndex,
-        subtitleStreamIndex: subtitleStreamIndex,
-        downloadBitrate: downloadBitrate,
-      ),
+      _locked(() => _downloadItem(
+            audioStreamIndex: audioStreamIndex,
+            subtitleStreamIndex: subtitleStreamIndex,
+            downloadBitrate: downloadBitrate,
+            token: token,
+          )),
       onCancel: () {
         isDownloading = false;
         logger.warning("Downloads: Download canceled");
@@ -147,7 +160,17 @@ class DownloadService {
   Future<void> _downloadItem(
       {int? audioStreamIndex,
       int? subtitleStreamIndex,
-      required int downloadBitrate}) async {
+      required int downloadBitrate,
+      required CancelToken token}) async {
+    // Canceled while waiting for the lock or between two steps: stop here.
+    // Canceling the operation doesn't stop this future, so without these
+    // checks a download canceled during setup carried on, recreated its
+    // folder and enqueued its tasks.
+    void checkCanceled() {
+      if (token.isCancelled) throw StateError("download canceled");
+    }
+
+    checkCanceled();
     isDownloading = true;
     PlaybackInfoResponse playbackInfo = await _api.getPlaybackInfo(
         itemId: itemId,
@@ -156,8 +179,10 @@ class DownloadService {
         subtitleStreamIndex: subtitleStreamIndex);
     logger.verbose("Downloads: PlaybackInfo: $playbackInfo");
 
+    checkCanceled();
     String streamUrl = _api.getStreamUrl(playbackInfo);
     await writeMetadataToFile(playbackInfo, streamUrl);
+    checkCanceled();
 
     logger.verbose("Downloads: Stream URL: $streamUrl");
 
@@ -171,6 +196,7 @@ class DownloadService {
       subtitle = helper.subtitles
           .firstWhere((element) => element.index == subtitleStreamIndex);
       subtitlePath = await downloadSubtitle(subtitle);
+      checkCanceled();
     }
 
     logger.verbose("Downloads: Subtitle downloaded to path: $subtitlePath");
@@ -178,14 +204,17 @@ class DownloadService {
     if (playbackInfo.mediaSources![0].transcodingUrl == null) {
       await writePlaybackInfoToFile(playbackInfo,
           subtitle: subtitle, subtitlePath: subtitlePath);
+      checkCanceled();
       await downloadDirectStream(streamUrl);
     } else {
       await writePlaybackInfoToFile(playbackInfo,
           subtitle: subtitle,
           subtitlePath: subtitlePath,
           audioStreamIndex: audioStreamIndex);
+      checkCanceled();
       await downloadTranscodedStream(
-          playbackInfo.mediaSources![0].transcodingUrl!);
+          playbackInfo.mediaSources![0].transcodingUrl!,
+          token: token);
     }
   }
 
@@ -258,8 +287,9 @@ class DownloadService {
         .toJson();
 
     // write metadata to file
-    await File("$downloadPath${Platform.pathSeparator}metadata.json")
-        .writeAsString(jsonEncode(metadata));
+    await _writeAtomically(
+        "$downloadPath${Platform.pathSeparator}metadata.json",
+        jsonEncode(metadata));
     // the item now has metadata, so it can be listed
     _notifyChanged();
 
@@ -325,8 +355,9 @@ class DownloadService {
     });
 
     // write playback info to file
-    await File("$downloadPath${Platform.pathSeparator}playback_info.json")
-        .writeAsString(PlaybackInfoResponseSerializer.toJson(updatedInfo));
+    await _writeAtomically(
+        "$downloadPath${Platform.pathSeparator}playback_info.json",
+        PlaybackInfoResponseSerializer.toJson(updatedInfo));
   }
 
   Future<PlaybackInfoResponse> getPlaybackInfoFromFile() async {
@@ -420,7 +451,17 @@ class DownloadService {
     return null;
   }
 
-  Future<void> resumeDownload() async {
+  Future<void> resumeDownload() => _locked(_resumeDownload);
+
+  Future<void> _resumeDownload() async {
+    // Already resuming or downloading in this app session (on desktop the
+    // transfer runs in _download). Two transfers of the same files at once
+    // would corrupt them.
+    if (!(Platform.isAndroid || Platform.isIOS) &&
+        _download != null &&
+        !_download!.isCompleted) {
+      return;
+    }
     // Resume download
     bool masterM3UExists = await File(
             "${await getDownloadDirectory()}${Platform.pathSeparator}$itemId${Platform.pathSeparator}master.m3u8")
@@ -442,6 +483,9 @@ class DownloadService {
               "Downloads: Error resuming download: $itemId: $stackTrace",
               error: error);
         });
+      // Re-enqueueing is quick: finish it while holding the lock, so two
+      // resumes (a double tap) can't both enqueue the same segments.
+      await _download!.valueOrCancellation().catchError((_) => null);
     } else if (masterM3UExists && mainM3UExists) {
       isDownloading = true;
       _download = CancelableOperation.fromFuture(
@@ -473,7 +517,7 @@ class DownloadService {
               error: error);
         });
     } else {
-      await removeDownload();
+      await _removeDownload();
       rootScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
           content: Text(AppLocalizations.of(navigatorKey.currentContext!)!
               .couldNotResumeDownload)));
@@ -502,8 +546,14 @@ class DownloadService {
       }
     }
     if (tasks != null && tasks.isNotEmpty) {
+      // Only tasks that stopped. Running and enqueued tasks are still on
+      // their way; re-enqueueing them downloaded every segment twice.
       var failedTasks = tasks
-          .where((element) => element.status != DownloadTaskStatus.complete)
+          .where((element) =>
+              element.status == DownloadTaskStatus.failed ||
+              element.status == DownloadTaskStatus.canceled ||
+              element.status == DownloadTaskStatus.paused ||
+              element.status == DownloadTaskStatus.undefined)
           .toList();
       if (failedTasks.isNotEmpty) {
         for (var task in failedTasks) {
@@ -537,6 +587,8 @@ class DownloadService {
   }
 
   _resumeTranscodedDownload() async {
+    // this transfer's token (cancelDownload replaces the field)
+    final cancelToken = this.cancelToken;
     // open main.m3u8
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
@@ -556,13 +608,15 @@ class DownloadService {
             prefix + line, "$downloadPath${Platform.pathSeparator}$fileName",
             cancelToken: cancelToken);
         mainM3U = mainM3U.replaceAll(line, fileName);
-        await File("$downloadPath${Platform.pathSeparator}main.m3u8")
-            .writeAsString(mainM3U);
+        await _writeAtomically(
+            "$downloadPath${Platform.pathSeparator}main.m3u8", mainM3U);
       } else {}
     }
   }
 
   _resumeDirectStreamDownload() async {
+    // this transfer's token (cancelDownload replaces the field)
+    final cancelToken = this.cancelToken;
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
 
@@ -642,7 +696,9 @@ class DownloadService {
         [];
   }
 
-  Future<void> removeDownload() async {
+  Future<void> removeDownload() => _locked(_removeDownload);
+
+  Future<void> _removeDownload() async {
     // Stop and forget this item's background tasks, so they don't keep
     // downloading into (and recreate) the folder removed below
     for (var task in await _tasksForItem()) {
@@ -666,9 +722,12 @@ class DownloadService {
     return "${appDocumentsDir.path}${Platform.pathSeparator}jellyflix${Platform.pathSeparator}downloads";
   }
 
-  Future<void> downloadTranscodedStream(String streamUrl) async {
+  Future<void> downloadTranscodedStream(String streamUrl,
+      {CancelToken? token}) async {
+    final cancelToken = token ?? this.cancelToken;
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
+    var playlistPath = "$downloadPath${Platform.pathSeparator}main.m3u8";
 
     logger.verbose("Downloads: Download directory: $downloadDirectory");
 
@@ -677,46 +736,56 @@ class DownloadService {
       await Directory(downloadPath).create(recursive: true);
     }
     var masterM3U = await _dio!.get(streamUrl, cancelToken: cancelToken);
-    await File("$downloadPath${Platform.pathSeparator}master.m3u8")
-        .writeAsString(masterM3U.data);
+    await _writeAtomically(
+        "$downloadPath${Platform.pathSeparator}master.m3u8", masterM3U.data);
     var prefix =
         "${streamUrl.split("/").sublist(0, streamUrl.split("/").length - 1).join("/")}/";
     var mainM3U = await _dio!
         .get(prefix + masterM3U.data.split("\n")[2], cancelToken: cancelToken);
-
-    // write original mainM3U to file
-    await File("$downloadPath${Platform.pathSeparator}main.m3u8")
-        .writeAsString(mainM3U.data);
-    List<String> lines = mainM3U.data.split("\n");
+    String playlist = mainM3U.data;
+    List<String> lines = playlist.split("\n");
+    String segmentFileName(String line) =>
+        line.split("/").last.split("?").first;
 
     if (Platform.isAndroid || Platform.isIOS) {
-      // get document directory
+      // The background downloader fetches the segments, so the playlist can
+      // point at the local files right away. Written once: rewriting it for
+      // every segment let progress checks read a half-written playlist.
+      await _writeAtomically(
+          playlistPath,
+          lines
+              .map((line) =>
+                  line.startsWith("hls1/main") ? segmentFileName(line) : line)
+              .join("\n"));
       for (var line in lines) {
         if (line.startsWith("hls1/main")) {
-          var fileName = line.split("/").last.split("?").first;
+          if (cancelToken.isCancelled) {
+            throw StateError("download canceled");
+          }
           var taskId = await FlutterDownloader.enqueue(
             url: _api.currentUser!.serverAdress! + prefix + line,
             savedDir: downloadPath,
-            fileName: fileName,
+            fileName: segmentFileName(line),
             showNotification: false,
             openFileFromNotification: false,
           );
           downloadTaskIds.add(taskId!);
         }
       }
+      return;
     }
 
-    for (var line in mainM3U.data.split("\n")) {
+    // Desktop: keep the original playlist and point each line at its local
+    // file once it's downloaded; resuming picks up the remaining lines.
+    await _writeAtomically(playlistPath, playlist);
+    for (var line in lines) {
       if (line.startsWith("hls1/main")) {
-        var fileName = line.split("/").last.split("?").first;
-        if (!Platform.isAndroid && !Platform.isIOS) {
-          await _dio!.download(
-              prefix + line, "$downloadPath${Platform.pathSeparator}$fileName",
-              cancelToken: cancelToken);
-        }
-        mainM3U.data = mainM3U.data.replaceFirst(line, fileName);
-        await File("$downloadPath${Platform.pathSeparator}main.m3u8")
-            .writeAsString(mainM3U.data);
+        var fileName = segmentFileName(line);
+        await _dio!.download(
+            prefix + line, "$downloadPath${Platform.pathSeparator}$fileName",
+            cancelToken: cancelToken);
+        playlist = playlist.replaceFirst(line, fileName);
+        await _writeAtomically(playlistPath, playlist);
       }
     }
   }
@@ -730,7 +799,25 @@ class DownloadService {
     return "$itemId.$fileExtension";
   }
 
-  downloadDirectStream(String streamUrl) async {
+  static int _tmpCounter = 0;
+
+  /// Writes via a temporary file and a rename, so a reader (a progress
+  /// check, a row loading its metadata) never sees a half-written file.
+  /// Each write gets its own temporary name, so two writers never share one.
+  static Future<void> _writeAtomically(String path, String contents) async {
+    final tmp = File("$path.${_tmpCounter++}.tmp");
+    await tmp.writeAsString(contents, flush: true);
+    await tmp.rename(path);
+  }
+
+  Future<void> downloadDirectStream(String streamUrl) async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      // Only enqueues a background task: do it as part of the setup (and
+      // inside its lock), so a cancel can't run before the task exists and
+      // leave it behind.
+      await _cancelableDownloadDirectStream(streamUrl);
+      return;
+    }
     _download = CancelableOperation.fromFuture(
       _cancelableDownloadDirectStream(streamUrl),
       onCancel: () {
@@ -742,6 +829,8 @@ class DownloadService {
   }
 
   _cancelableDownloadDirectStream(String streamUrl) async {
+    // this transfer's token (cancelDownload replaces the field)
+    final cancelToken = this.cancelToken;
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
     var fileName = directStreamFileName(itemId, streamUrl);
@@ -768,8 +857,9 @@ class DownloadService {
       var localFile = File(localFilePath);
 
       // write temp_download_data to file
-      await File("$downloadPath${Platform.pathSeparator}temp_download_data")
-          .writeAsString("$streamUrl\n$contentLength\n${localFile.path}");
+      await _writeAtomically(
+          "$downloadPath${Platform.pathSeparator}temp_download_data",
+          "$streamUrl\n$contentLength\n${localFile.path}");
 
       var tempFile = File("$downloadPath${Platform.pathSeparator}temp_chunk0");
 
@@ -787,10 +877,29 @@ class DownloadService {
     }
   }
 
-  Stream<int?> downloadProgress(int interval) async* {
+  /// Polls [calculateProgress] every [interval] seconds until the download
+  /// is complete. A failed check (e.g. a file moved while it was read) is
+  /// retried on the next tick instead of ending the stream, which used to
+  /// leave rows showing an error or a stale percentage.
+  Stream<int?> downloadProgress(int interval) =>
+      pollProgress(calculateProgress, Duration(seconds: interval));
+
+  @visibleForTesting
+  static Stream<int?> pollProgress(
+      Future<int?> Function() check, Duration interval) async* {
     while (true) {
-      yield await calculateProgress();
-      await Future.delayed(Duration(seconds: interval));
+      int? progress;
+      bool ok = true;
+      try {
+        progress = await check();
+      } catch (_) {
+        ok = false;
+      }
+      if (ok) {
+        yield progress;
+        if (progress != null && progress >= 100) return;
+      }
+      await Future.delayed(interval);
     }
   }
 
@@ -802,17 +911,16 @@ class DownloadService {
         await File(
                 "$downloadDirectory${Platform.pathSeparator}$itemId${Platform.pathSeparator}main.m3u8")
             .exists()) {
-      if (totalChunks == null) {
-        // read mainm3u file
-        var mainM3U = await File(
-                "$downloadDirectory${Platform.pathSeparator}$itemId${Platform.pathSeparator}main.m3u8")
-            .readAsString();
+      // Counted on every check rather than cached: a total read from an
+      // incomplete playlist stayed wrong for the rest of the session.
+      var mainM3U = await File(
+              "$downloadDirectory${Platform.pathSeparator}$itemId${Platform.pathSeparator}main.m3u8")
+          .readAsString();
 
-        totalChunks = mainM3U
-            .split("\n")
-            .where((element) => element.startsWith("#EXTINF:"))
-            .length;
-      }
+      totalChunks = mainM3U
+          .split("\n")
+          .where((element) => element.startsWith("#EXTINF:"))
+          .length;
 
       // get all files in folder
       var contents =
@@ -897,22 +1005,43 @@ class DownloadService {
     return null;
   }
 
-  Future<void> completeDownload() async {
+  /// Overlapping calls share one run.
+  Future<void> completeDownload() => _completing.run(_completeDownload);
+
+  Future<void> _completeDownload() async {
     isDownloading = false;
     if (Platform.isAndroid || Platform.isIOS) {
-      var completedTasks = await FlutterDownloader.loadTasksWithRawQuery(
-              query: "SELECT * FROM task WHERE status=3") ??
-          [];
-
-      for (var task in completedTasks) {
-        if (task.status == DownloadTaskStatus.complete) {
+      // Only this item's finished tasks. Removing every finished task (as
+      // before) raced with other downloads finishing at the same time, e.g.
+      // several episodes of a season, and the errors ended their progress.
+      List<DownloadTask> tasks;
+      try {
+        tasks = await _tasksForItem();
+      } catch (e) {
+        return;
+      }
+      for (var task in tasks) {
+        if (task.status != DownloadTaskStatus.complete) continue;
+        try {
           await FlutterDownloader.remove(taskId: task.taskId);
+        } catch (e) {
+          // already removed elsewhere; nothing to do
         }
       }
     }
   }
 
-  Future<void> cancelDownload() async {
+  Future<void> cancelDownload() {
+    // Stop a setup or transfer in progress right away (setup checks the
+    // token between steps), then clean up once it has let go of the lock.
+    // Downloads started after this get a fresh token.
+    final token = cancelToken;
+    cancelToken = CancelToken();
+    token.cancel();
+    return _locked(_cancelDownload);
+  }
+
+  Future<void> _cancelDownload() async {
     isDownloading = false;
     if (Platform.isAndroid || Platform.isIOS) {
       for (var taskId in downloadTaskIds) {
@@ -923,15 +1052,10 @@ class DownloadService {
       // session
       downloadTaskIds = [];
     }
-    // cancel the latest request, and give the next download a fresh token
-    // even if a step below fails
-    final token = cancelToken;
-    cancelToken = CancelToken();
-    token.cancel();
     // cancel the future (there is none if this item hasn't been started or
     // resumed since the app launched)
     await _download?.cancel();
-    await removeDownload();
+    await _removeDownload();
     try {
       // ends the transcoding session on the server
       await _api.reportStopPlayback(0, itemId: itemId);
