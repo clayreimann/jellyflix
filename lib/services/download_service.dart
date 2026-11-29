@@ -22,6 +22,16 @@ import 'package:jellyflix/services/connectivity_service.dart';
 class DownloadService {
   static final Map<String, DownloadService> _instances = {};
 
+  static final StreamController<String> _changes =
+      StreamController<String>.broadcast();
+
+  /// Emits an item id whenever a download is added or removed (or its
+  /// artwork lands on disk), so lists of downloads can refresh while they
+  /// stay on screen.
+  static Stream<String> get changes => _changes.stream;
+
+  void _notifyChanged() => _changes.add(itemId);
+
   final ApiService _api;
   late CancelableOperation<void> _download;
   late final String itemId;
@@ -82,6 +92,10 @@ class DownloadService {
 
   static Future<List<String>> getDownloadedItems() async {
     var downloadDir = await getDownloadDirectory();
+    // nothing has been downloaded yet (or everything was removed)
+    if (!await Directory(downloadDir).exists()) {
+      return [];
+    }
 
     // get all folders in downloadDir
     var contents = await Directory(downloadDir)
@@ -245,6 +259,8 @@ class DownloadService {
     // write metadata to file
     await File("$downloadPath${Platform.pathSeparator}metadata.json")
         .writeAsString(jsonEncode(metadata));
+    // the item now has metadata, so it can be listed
+    _notifyChanged();
 
     // download backdrop image
     try {
@@ -258,6 +274,8 @@ class DownloadService {
             imageUrl, "$downloadPath${Platform.pathSeparator}image.jpg");
       }
     }
+    // artwork is now on disk
+    _notifyChanged();
   }
 
   Future<void> writePlaybackInfoToFile(PlaybackInfoResponse playbackInfo,
@@ -565,6 +583,7 @@ class DownloadService {
     if (await Directory(downloadPath).exists()) {
       await Directory(downloadPath).delete(recursive: true);
     }
+    _notifyChanged();
   }
 
   static Future<String> getDownloadDirectory() async {
@@ -843,6 +862,7 @@ class DownloadService {
     if (await Directory(downloadDir).exists()) {
       await Directory(downloadDir).delete(recursive: true);
     }
+    _changes.add("");
     // show snackbar
     rootScaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
         content: Text(AppLocalizations.of(navigatorKey.currentContext!)!
