@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:jellyflix/providers/api_provider.dart';
 import 'package:jellyflix/providers/connectivity_provider.dart';
@@ -10,8 +12,23 @@ final downloadProvider = Provider.family<DownloadService, String>(
         connectivityService: ref.read(connectivityProvider),
         logger: ref.read(loggerProvider)));
 
-final getDownloadsProvider = Provider.autoDispose<Future<List<String>>>(
-    (ref) => DownloadService.getDownloadedItems());
+/// Ids of the downloaded (and downloading) items. Rebuilds whenever a
+/// download is added or removed anywhere in the app, so the Downloads tab,
+/// which stays mounted, doesn't need an app restart to show new downloads.
+final getDownloadsProvider =
+    FutureProvider.autoDispose<List<String>>((ref) async {
+  Timer? debounce;
+  final sub = DownloadService.changes.listen((_) {
+    // several changes arrive together (metadata, then artwork)
+    debounce?.cancel();
+    debounce = Timer(const Duration(milliseconds: 300), ref.invalidateSelf);
+  });
+  ref.onDispose(() {
+    debounce?.cancel();
+    sub.cancel();
+  });
+  return DownloadService.getDownloadedItems();
+});
 
 final cancelAndDeleteDownloadProvider = Provider(
   (ref) => DownloadService.cancelAndDeleteAllDownloads(),
