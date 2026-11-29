@@ -241,7 +241,7 @@ class DownloadService {
           (await _dio!.head(streamUrl)).headers.value("content-length")!);
       // the same name _cancelableDownloadDirectStream saves the file under
       path =
-          "$downloadPath${Platform.pathSeparator}${_directStreamFileName(streamUrl)}";
+          "$downloadPath${Platform.pathSeparator}${directStreamFileName(itemId, streamUrl)}";
     }
 
     var metadata = DownloadMetadata(
@@ -707,7 +707,8 @@ class DownloadService {
 
   /// The file name a direct-stream download is saved under:
   /// `<itemId>.<extension of the stream URL>`.
-  String _directStreamFileName(String streamUrl) {
+  @visibleForTesting
+  static String directStreamFileName(String itemId, String streamUrl) {
     var fileExtension =
         streamUrl.split("/").last.split("?").first.split(".").last;
     return "$itemId.$fileExtension";
@@ -727,7 +728,7 @@ class DownloadService {
   _cancelableDownloadDirectStream(String streamUrl) async {
     var downloadDirectory = await getDownloadDirectory();
     var downloadPath = "$downloadDirectory${Platform.pathSeparator}$itemId";
-    var fileName = _directStreamFileName(streamUrl);
+    var fileName = directStreamFileName(itemId, streamUrl);
 
     logger.verbose("Downloads: Download directory: $downloadPath");
 
