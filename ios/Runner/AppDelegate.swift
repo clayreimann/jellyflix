@@ -3,21 +3,24 @@ import Flutter
 import flutter_downloader
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    GeneratedPluginRegistrant.register(with: self)
     FlutterDownloaderPlugin.setPluginRegistrantCallback(registerPlugins)
-    registerFilesChannel()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    registerFilesChannel(engineBridge.pluginRegistry)
   }
 
   /// "jellyflix/files": marks folders (downloads, library cache) as excluded
   /// from iCloud backup. Setting it on a folder covers everything inside.
-  private func registerFilesChannel() {
-    guard let registrar = self.registrar(forPlugin: "JellyflixFiles") else { return }
+  private func registerFilesChannel(_ registry: FlutterPluginRegistry) {
+    guard let registrar = registry.registrar(forPlugin: "JellyflixFiles") else { return }
     let channel = FlutterMethodChannel(name: "jellyflix/files",
                                        binaryMessenger: registrar.messenger())
     channel.setMethodCallHandler { call, result in
