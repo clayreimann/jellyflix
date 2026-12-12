@@ -33,6 +33,10 @@ class DownloadService {
 
   void _notifyChanged() => _changes.add(itemId);
 
+  /// Announces a change to [itemId] that happened outside this service, such
+  /// as the item joining or leaving the download queue.
+  static void notifyChanged(String itemId) => _changes.add(itemId);
+
   /// One lock per item: starting, resuming, canceling and removing a
   /// download each take several awaited steps on the same folder and
   /// background tasks, and must not interleave.
@@ -51,6 +55,11 @@ class DownloadService {
   Dio? _dio;
 
   bool isDownloading = false;
+
+  /// Set from [downloadItem] until its setup (on Android and iOS) or its
+  /// whole transfer (on desktop) has finished, failed or been canceled.
+  bool _starting = false;
+  int _starts = 0;
   CancelToken cancelToken = CancelToken();
   List<String> downloadTaskIds = [];
   int? totalChunks;
@@ -138,6 +147,14 @@ class DownloadService {
       int? subtitleStreamIndex,
       required int downloadBitrate}) {
     final token = cancelToken;
+    _starting = true;
+    // only the latest start's end clears the flag, not an earlier canceled
+    // one that finishes late
+    final start = ++_starts;
+    void started() {
+      if (start == _starts) _starting = false;
+    }
+
     _download = CancelableOperation.fromFuture(
       _locked(() => _downloadItem(
             audioStreamIndex: audioStreamIndex,
@@ -147,9 +164,10 @@ class DownloadService {
           )),
       onCancel: () {
         isDownloading = false;
+        started();
         logger.warning("Downloads: Download canceled");
       },
-    )..value.whenComplete(() {}).onError((error, stackTrace) {
+    )..value.whenComplete(started).onError((error, stackTrace) {
         isDownloading = false;
         logger.error("Downloads: Error downloading item: $itemId: $stackTrace",
             error: error);
@@ -689,6 +707,16 @@ class DownloadService {
     }
   }
 
+  /// Whether this item is still being set up or transferred, so it takes
+  /// one of the download queue's slots. On Android and iOS the transfer
+  /// runs in the background downloader, including after an app restart.
+  Future<bool> isTransferring() async {
+    if (_starting) return true;
+    return (await _tasksForItem()).any((task) =>
+        task.status == DownloadTaskStatus.running ||
+        task.status == DownloadTaskStatus.enqueued);
+  }
+
   /// This item's tasks in the background downloader (Android and iOS),
   /// including ones from a previous app session.
   Future<List<DownloadTask>> _tasksForItem() async {
@@ -1042,6 +1070,8 @@ class DownloadService {
     final token = cancelToken;
     cancelToken = CancelToken();
     token.cancel();
+    // a canceled download no longer takes a download queue slot
+    _starting = false;
     return _locked(_cancelDownload);
   }
 
