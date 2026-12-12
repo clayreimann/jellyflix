@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:jellyflix/models/download_metadata.dart';
+import 'package:jellyflix/models/downloaded_library.dart';
 import 'package:jellyflix/providers/api_provider.dart';
 import 'package:jellyflix/providers/connectivity_provider.dart';
 import 'package:jellyflix/providers/logger_provider.dart';
@@ -28,6 +30,24 @@ final getDownloadsProvider =
     sub.cancel();
   });
   return DownloadService.getDownloadedItems();
+});
+
+/// The downloads, sorted and grouped for the Downloads tab. Follows
+/// [getDownloadsProvider], so it updates when a download is added or removed.
+final downloadedLibraryProvider =
+    FutureProvider.autoDispose<DownloadedLibrary>((ref) async {
+  final ids = await ref.watch(getDownloadsProvider.future);
+  final items = <DownloadMetadata>[];
+  final pending = <String>[];
+  for (var id in ids) {
+    try {
+      items.add(await ref.read(downloadProvider(id)).getMetadata());
+    } catch (_) {
+      // no metadata yet: the download is still being set up
+      pending.add(id);
+    }
+  }
+  return DownloadedLibrary.from(items, pending: pending);
 });
 
 /// Cancels and removes every download. A function rather than the future

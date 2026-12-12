@@ -18,8 +18,15 @@ class DownloadItemTile extends HookConsumerWidget {
   final String itemId;
   final String parentBranch;
 
+  /// Whether an episode's title starts with its show's name. Off where the
+  /// row already sits under the show's heading.
+  final bool showSeriesName;
+
   const DownloadItemTile(
-      {super.key, required this.itemId, required this.parentBranch});
+      {super.key,
+      required this.itemId,
+      required this.parentBranch,
+      this.showSeriesName = true});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -37,7 +44,9 @@ class DownloadItemTile extends HookConsumerWidget {
             item: metaData.data!,
             title: Text(
               metaData.data!.type == BaseItemKind.episode
-                  ? "${metaData.data!.seriesName} (S${metaData.data!.parentIndexNumber.toString().padLeft(2, '0')}E${metaData.data!.indexNumber.toString().padLeft(2, '0')})\n${metaData.data!.name}"
+                  ? showSeriesName
+                      ? "${metaData.data!.seriesName} (${_episodeNumber(metaData.data!)})\n${metaData.data!.name}"
+                      : "${_episodeNumber(metaData.data!)}\n${metaData.data!.name}"
                   : metaData.data!.name,
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
@@ -147,3 +156,8 @@ class DownloadItemTile extends HookConsumerWidget {
         });
   }
 }
+
+/// "S01E02"
+String _episodeNumber(DownloadMetadata metadata) =>
+    "S${metadata.parentIndexNumber.toString().padLeft(2, '0')}"
+    "E${metadata.indexNumber.toString().padLeft(2, '0')}";
