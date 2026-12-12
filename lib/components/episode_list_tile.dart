@@ -3,18 +3,15 @@ import 'package:jellyflix/l10n/generated/app_localizations.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:jellyflix/components/download_settings_dialog.dart';
+import 'package:jellyflix/components/download_actions.dart';
+import 'package:jellyflix/components/episode_download_button.dart';
 import 'package:jellyflix/components/item_list_tile.dart';
 import 'package:jellyflix/components/jellyfin_image.dart';
 import 'package:jellyflix/components/playback_progress_overlay.dart';
-import 'package:jellyflix/models/bitrates.dart';
 import 'package:jellyflix/models/screen_paths.dart';
 import 'package:jellyflix/providers/player_helper_provider.dart';
 import 'package:tentacle/tentacle.dart';
-import 'package:jellyflix/providers/connectivity_provider.dart';
-import 'package:jellyflix/providers/database_provider.dart';
 import 'package:jellyflix/providers/download_provider.dart';
-import 'package:universal_io/io.dart';
 
 class EpisodeListTile extends HookConsumerWidget {
   const EpisodeListTile(
@@ -70,6 +67,7 @@ class EpisodeListTile extends HookConsumerWidget {
               extra: playbackInfo);
         }
       },
+      trailing: EpisodeDownloadButton(itemId: episode.id!),
       onSelectedMenuItem: onSelected,
       popupMenuEntries: [
         PopupMenuItem<String>(
@@ -100,66 +98,8 @@ class EpisodeListTile extends HookConsumerWidget {
                     AppLocalizations.of(context)!.download,
                   ),
                   onTap: () async {
-                    if ((Platform.isAndroid || Platform.isIOS) &&
-                        !(ref.read(connectivityProvider).isConnected)) {
+                    if (!await startDownload(context, ref, episode.id!)) {
                       return;
-                    }
-
-                    int downloadBitrate = await ref
-                            .read(databaseProvider("settings"))
-                            .get("downloadBitrate") ??
-                        BitRates.defaultBitrate();
-
-                    PlaybackInfoResponse downloadInfo = await ref
-                        .read(downloadProvider(episode.id!))
-                        .getDownloadInfo(downloadBitrate: downloadBitrate);
-
-                    int audioCount = downloadInfo.mediaSources![0].mediaStreams!
-                        .where((element) =>
-                            element.type == MediaStreamType.audio &&
-                            downloadInfo.mediaSources!.first.transcodingUrl !=
-                                null)
-                        .length;
-                    int subtitleCount = downloadInfo
-                        .mediaSources![0].mediaStreams!
-                        .where((element) =>
-                            element.type == MediaStreamType.subtitle &&
-                            element.deliveryMethod ==
-                                SubtitleDeliveryMethod.external_)
-                        .length;
-
-                    if (context.mounted &&
-                        (audioCount > 1 || subtitleCount > 0)) {
-                      var selectedSettings = await showDialog(
-                        context: context,
-                        builder: (context) {
-                          return DownloadSettingsDialog(
-                            downloadInfo: downloadInfo,
-                          );
-                        },
-                      );
-
-                      if (selectedSettings?.$1 == null &&
-                              selectedSettings?.$2 == null ||
-                          selectedSettings == null) {
-                        return;
-                      }
-
-                      ref.read(downloadProvider(episode.id!)).downloadItem(
-                          audioStreamIndex: selectedSettings.$1,
-                          subtitleStreamIndex: selectedSettings.$2,
-                          downloadBitrate: downloadBitrate);
-                    } else {
-                      ref
-                          .read(downloadProvider(episode.id!))
-                          .downloadItem(downloadBitrate: downloadBitrate);
-                    }
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content:
-                            Text(AppLocalizations.of(context)!.startedDownload),
-                        duration: const Duration(seconds: 1),
-                      ));
                     }
                     isDownloading.value = true;
                     if (context.mounted) {

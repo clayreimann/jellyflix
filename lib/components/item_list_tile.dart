@@ -12,6 +12,7 @@ class ItemListTile<T1, T2> extends HookConsumerWidget {
     this.title,
     this.subtitle,
     this.leading,
+    this.trailing,
     this.height,
   });
 
@@ -23,6 +24,9 @@ class ItemListTile<T1, T2> extends HookConsumerWidget {
   final Widget? title;
   final Widget? subtitle;
   final Widget? leading;
+
+  /// Shown between the text and the menu, vertically centered.
+  final Widget? trailing;
   final double? height;
 
   @override
@@ -76,6 +80,7 @@ class ItemListTile<T1, T2> extends HookConsumerWidget {
                   ),
                 ),
               ),
+              if (trailing != null) trailing!,
               if (popupMenuEntries != null)
                 Align(
                   alignment: Alignment.bottomCenter,
