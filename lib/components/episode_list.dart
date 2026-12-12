@@ -5,7 +5,12 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:jellyflix/components/episode_list_tile.dart';
 import 'package:jellyflix/components/jfx_text_theme.dart';
+import 'package:jellyflix/models/bitrates.dart';
 import 'package:jellyflix/providers/api_provider.dart';
+import 'package:jellyflix/providers/connectivity_provider.dart';
+import 'package:jellyflix/providers/database_provider.dart';
+import 'package:jellyflix/providers/download_provider.dart';
+import 'package:jellyflix/services/download_queue.dart';
 import 'package:tentacle/tentacle.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
@@ -89,6 +94,20 @@ class EpisodeList extends HookConsumerWidget {
                           );
                         }),
                   ),
+                  if (episodes.isNotEmpty)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10.0),
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.download_rounded),
+                          label: Text(
+                              AppLocalizations.of(context)!.downloadSeason),
+                          onPressed: () => _downloadSeason(context, ref,
+                              List<BaseItemDto>.from(episodes)),
+                        ),
+                      ),
+                    ),
                   ListView.builder(
                     padding: EdgeInsets.zero,
                     shrinkWrap: true,
@@ -135,5 +154,45 @@ class EpisodeList extends HookConsumerWidget {
         ),
       ],
     );
+  }
+
+  /// Queues every episode of the season that isn't downloaded or on its way
+  /// yet. The queue starts a few at a time and the rest wait their turn.
+  Future<void> _downloadSeason(
+      BuildContext context, WidgetRef ref, List<BaseItemDto> episodes) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    if (!ref.read(connectivityProvider).isConnected) {
+      messenger.showSnackBar(SnackBar(content: Text(l10n.offlineNotice)));
+      return;
+    }
+    final int downloadBitrate =
+        await ref.read(databaseProvider("settings")).get("downloadBitrate") ??
+            BitRates.defaultBitrate();
+    final queue = ref.read(downloadQueueProvider);
+    final toDownload = <String>[];
+    for (var episode in episodes) {
+      // missing episodes the server only knows about have nothing to download
+      if (episode.id == null || episode.locationType == LocationType.virtual) {
+        continue;
+      }
+      final service = ref.read(downloadProvider(episode.id!));
+      if (queue.isWaiting(episode.id!) ||
+          await service.isTransferring() ||
+          await service.calculateProgress() != null) {
+        continue;
+      }
+      toDownload.add(episode.id!);
+    }
+    messenger.showSnackBar(SnackBar(
+      content: Text(toDownload.isEmpty
+          ? l10n.seasonAlreadyDownloaded
+          : l10n.downloadingSeason(toDownload.length)),
+      duration: const Duration(seconds: 2),
+    ));
+    for (var itemId in toDownload) {
+      await queue
+          .add(QueuedDownload(itemId, downloadBitrate: downloadBitrate));
+    }
   }
 }

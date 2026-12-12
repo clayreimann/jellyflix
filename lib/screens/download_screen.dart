@@ -11,6 +11,8 @@ class DownloadScreen extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // downloads queued (e.g. by Download Season) that haven't started yet
+    final waiting = ref.watch(downloadQueueWaitingProvider).value ?? 0;
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -34,8 +36,8 @@ class DownloadScreen extends HookConsumerWidget {
         ),
       ),
       body: switch (ref.watch(downloadedLibraryProvider)) {
-        AsyncValue(:final value?) when !value.isEmpty =>
-          _DownloadList(library: value),
+        AsyncValue(:final value?) when !value.isEmpty || waiting > 0 =>
+          _DownloadList(library: value, waiting: waiting),
         AsyncValue(isLoading: true, hasValue: false) =>
           const Center(child: CircularProgressIndicator()),
         _ => Center(
@@ -48,13 +50,14 @@ class DownloadScreen extends HookConsumerWidget {
 
 /// Movies by title, then each show by name with its episodes under season
 /// headings.
-class _DownloadList extends StatelessWidget {
+class _DownloadList extends ConsumerWidget {
   final DownloadedLibrary library;
+  final int waiting;
 
-  const _DownloadList({required this.library});
+  const _DownloadList({required this.library, required this.waiting});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final textTheme = Theme.of(context).textTheme;
 
@@ -72,6 +75,21 @@ class _DownloadList extends StatelessWidget {
             showSeriesName: showSeriesName,
             parentBranch: ScreenPaths.downloads));
 
+    if (waiting > 0) {
+      rows.add(() => ListTile(
+            leading: const Icon(Icons.schedule_rounded),
+            title: Text(l10n.downloadsWaiting(waiting)),
+            trailing: TextButton(
+              onPressed: () async {
+                final queue = ref.read(downloadQueueProvider);
+                for (var itemId in queue.waitingIds) {
+                  await queue.remove(itemId);
+                }
+              },
+              child: Text(l10n.cancelWaitingDownloads),
+            ),
+          ));
+    }
     if (library.movies.isNotEmpty) {
       header(l10n.movies, textTheme.titleLarge);
       for (var movie in library.movies) {

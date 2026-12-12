@@ -206,5 +206,20 @@
     "mpvConfigTitle": "MPV Configuration",
     "mpvConfigResetConfirm": "Reset MPV configuration to default?",
     "mpvConfigResetDescription": "This will restore the default MPV configuration settings.",
-    "goBack": "Go Back"
+    "goBack": "Go Back",
+    "downloadSeason": "Download Season",
+    "downloadingSeason": "{count, plural, =1{Downloading 1 episode} other{Downloading {count} episodes}}",
+    "@downloadingSeason": {
+        "placeholders": {
+            "count": {"type": "int"}
+        }
+    },
+    "seasonAlreadyDownloaded": "Every episode of this season is already downloaded",
+    "downloadsWaiting": "{count, plural, =1{1 more download waiting to start} other{{count} more downloads waiting to start}}",
+    "@downloadsWaiting": {
+        "placeholders": {
+            "count": {"type": "int"}
+        }
+    },
+    "cancelWaitingDownloads": "Cancel"
 }
