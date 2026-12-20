@@ -218,15 +218,16 @@ class ApiService {
   Future<User> login(String baseUrl, String username, String pw) async {
     // TODO add error handling
     String authHeader = await buildHeader();
-    await buildHeader();
-    _jellyfinApi = Tentacle(
-        dio: _newDio(baseUrl));
+    final api = Tentacle(dio: _newDio(baseUrl));
+    _jellyfinApi = api;
 
-    var response = await _jellyfinApi!.getUserApi().authenticateUserByName(
+    var response = await api.getUserApi().authenticateUserByName(
         authenticateUserByName: AuthenticateUserByName((b) => b
           ..username = username
           ..pw = pw),
-        headers: headers);
+        headers: _signInHeaders(authHeader));
+
+    _jellyfinApi = api;
 
     _unauthorizedSignalled = false;
     headers["Authorization"] =
@@ -259,65 +260,60 @@ class ApiService {
 
   Future<User?> loginByQuickConnect(String baseUrl,
       Function(String) secretCallback, CancelToken token) async {
-    // TODO add error handling
     String authHeader = await buildHeader();
-    await buildHeader();
-    _jellyfinApi = Tentacle(
-        dio: _newDio(baseUrl));
+    final signInHeaders = _signInHeaders(authHeader);
+    // Local client: an auth check may reset _jellyfinApi while this polls.
+    final api = Tentacle(dio: _newDio(baseUrl));
+    _jellyfinApi = api;
 
-    var response = await _jellyfinApi!
+    var response = await api
         .getQuickConnectApi()
-        .initiateQuickConnect(headers: headers);
+        .initiateQuickConnect(headers: signInHeaders);
 
-    if (response.statusCode != 200) {
-      return null;
-    }
-
-    var code = response.data?.code;
-
-    if (code == null) {
+    final code = response.data?.code;
+    final secret = response.data?.secret;
+    if (response.statusCode != 200 || code == null || secret == null) {
       return null;
     }
 
     secretCallback(code);
 
     while (!token.isCancelled) {
-      var stateResponse = await _jellyfinApi
-          ?.getQuickConnectApi()
-          .getQuickConnectState(
-              secret: response.data!.secret!, cancelToken: token);
+      await Future.delayed(const Duration(seconds: 1));
+      if (token.isCancelled) break;
+      final stateResponse = await api.getQuickConnectApi().getQuickConnectState(
+          secret: secret, headers: signInHeaders, cancelToken: token);
+      if (stateResponse.data?.authenticated != true) continue;
 
-      if (stateResponse?.data?.authenticated == true) {
-        var response =
-            await _jellyfinApi?.getUserApi().authenticateWithQuickConnect(
-                  quickConnectDto: QuickConnectDto(
-                      (b) => b..secret = stateResponse!.data!.secret),
-                  headers: headers,
-                  cancelToken: token,
-                );
-
-        if (response!.statusCode != 200) {
-          return null;
-        }
-
-        _unauthorizedSignalled = false;
-        headers["Authorization"] =
-            "$authHeader, Token=\"${response.data!.accessToken!}\"";
-
-        headers["Origin"] = baseUrl;
-        _user = User(
-          id: response.data!.user!.id,
-          name: response.data!.user!.name,
-          serverAdress: baseUrl,
-          token: response.data!.accessToken!,
-        );
-
-        return _user;
+      final auth = await api.getUserApi().authenticateWithQuickConnect(
+            quickConnectDto: QuickConnectDto((b) => b..secret = secret),
+            headers: signInHeaders,
+            cancelToken: token,
+          );
+      if (auth.statusCode != 200) {
+        return null;
       }
+
+      _jellyfinApi = api;
+      _unauthorizedSignalled = false;
+      headers["Authorization"] =
+          "$authHeader, Token=\"${auth.data!.accessToken!}\"";
+      headers["Origin"] = baseUrl;
+      _user = User(
+        id: auth.data!.user!.id,
+        name: auth.data!.user!.name,
+        serverAdress: baseUrl,
+        token: auth.data!.accessToken!,
+      );
+      return _user;
     }
 
     return null;
   }
+
+  /// Request headers without any saved (possibly revoked) token.
+  Map<String, String> _signInHeaders(String authHeader) =>
+      {...headers, "Authorization": authHeader};
 
   Future<void> logout() async {
     _user = null;
