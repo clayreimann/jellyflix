@@ -212,7 +212,6 @@ class AppRouter {
             _ref.read(authStateProvider.notifier).state == AuthState.loggedIn) {
           return ScreenPaths.home;
         } else if (!isGoingToLogin &&
-            !isGoingToLoading &&
             _ref.read(authStateProvider.notifier).state ==
                 AuthState.loggedOut) {
           return ScreenPaths.login;
