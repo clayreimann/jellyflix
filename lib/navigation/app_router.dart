@@ -194,7 +194,8 @@ class AppRouter {
       return const LoadingScreen();
     },
     redirect: (context, state) async {
-      final isGoingToLogin = state.matchedLocation == ScreenPaths.login;
+      final isGoingToLogin = state.matchedLocation == ScreenPaths.login ||
+          state.matchedLocation.startsWith('${ScreenPaths.login}/');
       final isGoingToLoading = state.matchedLocation == ScreenPaths.loading;
       final isConnected =
           await _ref.read(connectivityProvider).checkConnectivityOnce();
