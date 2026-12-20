@@ -279,7 +279,7 @@ class ApiService {
     secretCallback(code);
 
     while (!token.isCancelled) {
-      await Future.delayed(const Duration(seconds: 1));
+      await Future.delayed(const Duration(milliseconds: 500));
       if (token.isCancelled) break;
       final stateResponse = await api.getQuickConnectApi().getQuickConnectState(
           secret: secret, headers: signInHeaders, cancelToken: token);
