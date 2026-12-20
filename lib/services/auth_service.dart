@@ -194,6 +194,11 @@ class AuthService {
     }
   }
 
+  User? savedProfile() {
+    final id = currentProfileid();
+    return id == null ? null : _databaseService.get(id);
+  }
+
   String? currentProfileid() {
     String? currentProfileIndexString =
         _databaseService.get("currentProfileId");
