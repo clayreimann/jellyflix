@@ -14,11 +14,18 @@ import 'package:media_kit/media_kit.dart';
 import 'package:tentacle/tentacle.dart';
 import 'package:built_collection/built_collection.dart';
 
+enum AuthCheck { valid, rejected, unreachable, signedOut }
+
 class ApiService {
   late final JfxLogger _logger;
   final DeviceInfoService _deviceInfoService = DeviceInfoService();
   Tentacle? _jellyfinApi;
   User? _user;
+  final StreamController<void> _unauthorized = StreamController.broadcast();
+  bool _unauthorizedSignalled = false;
+
+  /// Fires once per token when a request (other than sign-in) gets 401.
+  Stream<void> get onUnauthorized => _unauthorized.stream;
   Map<String, String> headers = {
     "Accept": "application/json",
     "Accept-Language": "en-US,en;q=0.5",
@@ -167,10 +174,21 @@ class ApiService {
       },
       onError: (e, handler) {
         _logger.error("HTTP request failed: ${_describeError(e)}");
+        if (e.response?.statusCode == 401 &&
+            !_isSignInPath(e.requestOptions.uri.path) &&
+            !_unauthorizedSignalled) {
+          _unauthorizedSignalled = true;
+          _unauthorized.add(null);
+        }
         handler.next(e);
       },
     ));
     return dio;
+  }
+
+  static bool _isSignInPath(String path) {
+    final p = path.toLowerCase();
+    return p.contains("/users/authenticate") || p.contains("/quickconnect/");
   }
 
   static String _truncate(String text, [int max = 2048]) =>
@@ -210,6 +228,7 @@ class ApiService {
           ..pw = pw),
         headers: headers);
 
+    _unauthorizedSignalled = false;
     headers["Authorization"] =
         "$authHeader, Token=\"${response.data!.accessToken!}\"";
 
@@ -232,6 +251,7 @@ class ApiService {
     _jellyfinApi = Tentacle(
         dio: _newDio(user.serverAdress!));
 
+    _unauthorizedSignalled = false;
     headers["Authorization"] = "$authHeader, Token=\"${user.token}\"";
 
     headers["Origin"] = user.serverAdress!;
@@ -280,6 +300,7 @@ class ApiService {
           return null;
         }
 
+        _unauthorizedSignalled = false;
         headers["Authorization"] =
             "$authHeader, Token=\"${response.data!.accessToken!}\"";
 
@@ -303,21 +324,24 @@ class ApiService {
     _jellyfinApi = null;
   }
 
-  Future checkAuthentication() async {
+  Future<AuthCheck> checkAuthentication() async {
     if (_user == null) {
-      return false;
+      return AuthCheck.signedOut;
     }
     try {
       var response = await _jellyfinApi!.getUserApi().getCurrentUser(
             headers: headers,
           );
-      if (response.data!.id == _user!.id) {
-        return true;
-      }
+      return response.data!.id == _user!.id
+          ? AuthCheck.valid
+          : AuthCheck.rejected;
+    } on DioException catch (e) {
+      final status = e.response?.statusCode;
+      if (status == 401 || status == 403) return AuthCheck.rejected;
+      return AuthCheck.unreachable;
     } catch (e) {
-      return false;
+      return AuthCheck.unreachable;
     }
-    return false;
   }
 
   Future<BaseItemDto> getItemDetails(String id) async {
