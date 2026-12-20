@@ -14,6 +14,7 @@ import 'package:jellyflix/providers/theme_mode_provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:jellyflix/providers/scaffold_key.dart';
 import 'package:jellyflix/services/database_service.dart';
+import 'package:jellyflix/services/jfx_logger.dart';
 import 'package:jellyflix/widgets/input_detector.dart';
 
 void main() async {
@@ -26,6 +27,7 @@ void main() async {
         );
   }
   await DatabaseService.initialize();
+  await JfxLogger.initialize();
 
   // await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
   // // save to file

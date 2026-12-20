@@ -63,6 +63,7 @@ class ApiService {
         }
         return value;
       } catch (e) {
+        _logger.error("Request failed: ${_describeError(e)}");
         final value = cache == null ? null : cached(cache);
         if (value == null) rethrow;
         _logger.verbose("OfflineCache: request failed, using cache: $e");
@@ -152,6 +153,43 @@ class ApiService {
     _logger = logger;
   }
 
+  Dio _newDio(String baseUrl) {
+    final dio = Dio(BaseOptions(
+      baseUrl: baseUrl,
+      receiveTimeout: const Duration(seconds: 30),
+      sendTimeout: const Duration(seconds: 5),
+    ));
+    dio.interceptors.add(InterceptorsWrapper(
+      onResponse: (response, handler) {
+        _logger.verbose(
+            "HTTP ${response.requestOptions.method} ${response.requestOptions.uri.path} -> ${response.statusCode}");
+        handler.next(response);
+      },
+      onError: (e, handler) {
+        _logger.error("HTTP request failed: ${_describeError(e)}");
+        handler.next(e);
+      },
+    ));
+    return dio;
+  }
+
+  static String _truncate(String text, [int max = 2048]) =>
+      text.length <= max ? text : "${text.substring(0, max)}...[truncated]";
+
+  /// Never includes the query string, headers or credentials.
+  static String _describeError(Object e) {
+    if (e is DioException) {
+      final body = e.response?.data;
+      final text = body == null
+          ? ""
+          : _truncate(body is String ? body : body.toString());
+      return "${e.requestOptions.method} ${e.requestOptions.uri.path} "
+          "status=${e.response?.statusCode} type=${e.type.name} "
+          "${e.response == null ? 'error=${e.message ?? e.error} ' : ''}body=$text";
+    }
+    return e.toString();
+  }
+
   Future<String> buildHeader() async {
     var model = await _deviceInfoService.getDeviceModel();
     var deviceId = await _deviceInfoService.getDeviceId();
@@ -164,11 +202,7 @@ class ApiService {
     String authHeader = await buildHeader();
     await buildHeader();
     _jellyfinApi = Tentacle(
-        dio: Dio(BaseOptions(
-      baseUrl: baseUrl,
-      receiveTimeout: const Duration(seconds: 30),
-      sendTimeout: const Duration(seconds: 5),
-    )));
+        dio: _newDio(baseUrl));
 
     var response = await _jellyfinApi!.getUserApi().authenticateUserByName(
         authenticateUserByName: AuthenticateUserByName((b) => b
@@ -196,11 +230,7 @@ class ApiService {
     String authHeader = await buildHeader();
 
     _jellyfinApi = Tentacle(
-        dio: Dio(BaseOptions(
-      baseUrl: user.serverAdress!,
-      receiveTimeout: const Duration(seconds: 30),
-      sendTimeout: const Duration(seconds: 5),
-    )));
+        dio: _newDio(user.serverAdress!));
 
     headers["Authorization"] = "$authHeader, Token=\"${user.token}\"";
 
@@ -213,11 +243,7 @@ class ApiService {
     String authHeader = await buildHeader();
     await buildHeader();
     _jellyfinApi = Tentacle(
-        dio: Dio(BaseOptions(
-      baseUrl: baseUrl,
-      receiveTimeout: const Duration(seconds: 30),
-      sendTimeout: const Duration(seconds: 5),
-    )));
+        dio: _newDio(baseUrl));
 
     var response = await _jellyfinApi!
         .getQuickConnectApi()

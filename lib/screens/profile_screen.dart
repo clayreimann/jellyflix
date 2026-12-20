@@ -23,6 +23,8 @@ import 'package:jellyflix/providers/database_provider.dart';
 import 'package:jellyflix/providers/device_info_provider.dart';
 import 'package:jellyflix/providers/download_provider.dart';
 import 'package:jellyflix/providers/logger_provider.dart';
+import 'package:jellyflix/services/jfx_logger.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:jellyflix/providers/theme_mode_provider.dart';
 
 class ProfileScreen extends HookConsumerWidget {
@@ -406,22 +408,37 @@ class ProfileScreen extends HookConsumerWidget {
                 ref
                     .read(databaseProvider("settings"))
                     .put("loggingEnabled", value);
-                if (loggingEnabled.value) {
+                if (value) {
                   ref.read(loggerProvider).alwaysLog();
                 } else {
                   ref.read(loggerProvider).resetLogger();
-                  await ref.read(loggerProvider).exportLog();
-                  // show snack bar
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content:
-                            Text(AppLocalizations.of(context)!.logExported),
-                      ),
-                    );
-                  }
                 }
               },
+            ),
+            Builder(
+              builder: (tileContext) => SettingsTile(
+                icon: Icons.ios_share,
+                iosIcon: CupertinoIcons.share,
+                title: Text(AppLocalizations.of(context)!.exportLogs),
+                onTap: () async {
+                  final files = JfxLogger.logFiles;
+                  if (files.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                          content:
+                              Text(AppLocalizations.of(context)!.noLogsYet)),
+                    );
+                    return;
+                  }
+                  final box = tileContext.findRenderObject() as RenderBox?;
+                  await SharePlus.instance.share(ShareParams(
+                    files: [for (final f in files) XFile(f.path)],
+                    sharePositionOrigin: box == null
+                        ? null
+                        : box.localToGlobal(Offset.zero) & box.size,
+                  ));
+                },
+              ),
             ),
             SettingsTile(
               icon: Icons.info_rounded,
