@@ -20,6 +20,7 @@ class JfxButtonRow extends StatelessWidget {
   final ValueNotifier<bool> markedAsPlayed;
   final StreamController<List<BaseItemDto>> streamController;
   final Function goToPlayerScreen;
+  final Map<String, int> resumeFrom;
 
   const JfxButtonRow(
       {Key? key,
@@ -32,7 +33,8 @@ class JfxButtonRow extends StatelessWidget {
       required this.onWatchlist,
       required this.markedAsPlayed,
       required this.streamController,
-      required this.goToPlayerScreen})
+      required this.goToPlayerScreen,
+      required this.resumeFrom})
       : super(key: key);
 
   @override
@@ -97,13 +99,15 @@ class JfxButtonRow extends StatelessWidget {
             } else {
               itemId = data.mediaSources!.first.id!;
               downloadId = data.id;
-              playbackStartTicks = data.userData!.playbackPositionTicks!;
+              playbackStartTicks =
+                  resumeFrom[data.id] ?? data.userData!.playbackPositionTicks!;
               title = data.name!;
             }
             if (context.mounted) {
-              await goToPlayerScreen(
+              final int? ticks = await goToPlayerScreen(
                   ref, itemId, playbackStartTicks, context, title,
                   downloadId: downloadId);
+              if (ticks != null) resumeFrom[downloadId ?? itemId] = ticks;
             }
           },
           icon: const Padding(
@@ -146,8 +150,13 @@ class JfxButtonRow extends StatelessWidget {
             },
             tooltip: "",
             onSelected: (value) async {
-              await goToPlayerScreen(ref, value,
-                  data.userData!.playbackPositionTicks!, context, data.name!);
+              final int? ticks = await goToPlayerScreen(
+                  ref,
+                  value,
+                  resumeFrom[data.id] ?? data.userData!.playbackPositionTicks!,
+                  context,
+                  data.name!);
+              if (ticks != null) resumeFrom[data.id!] = ticks;
             },
             child: MouseRegion(
               onEnter: (event) {
@@ -295,6 +304,7 @@ class JfxButtonRow extends StatelessWidget {
               } else if (value == 'mark_as_played') {
                 await ref.read(apiProvider).markAsPlayed(
                     itemId: itemId, played: !data.userData!.played!);
+                resumeFrom.clear();
                 played.value = !data.userData!.played!; // toggle value
                 streamController
                     .add(await ref.read(apiProvider).getEpisodes(itemId));

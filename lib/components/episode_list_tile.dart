@@ -14,6 +14,7 @@ import 'package:tentacle/tentacle.dart';
 import 'package:jellyflix/providers/connectivity_provider.dart';
 import 'package:jellyflix/providers/database_provider.dart';
 import 'package:jellyflix/providers/download_provider.dart';
+import 'package:jellyflix/services/resume_position.dart';
 import 'package:universal_io/io.dart';
 
 class EpisodeListTile extends HookConsumerWidget {
@@ -21,11 +22,13 @@ class EpisodeListTile extends HookConsumerWidget {
       {super.key,
       required this.episode,
       required this.onSelected,
-      required this.parentPath});
+      required this.parentPath,
+      required this.resumeFrom});
 
   final BaseItemDto episode;
   final Function(String) onSelected;
   final String parentPath;
+  final Map<String, int> resumeFrom;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -58,17 +61,20 @@ class EpisodeListTile extends HookConsumerWidget {
           type: ImageType.primary,
           blurHash: episode.imageBlurHashes?.primary?[episode.id!]),
       onTap: () async {
-        var playbackInfo = await ref.read(
+        final playerHelper = await ref.read(
             playerHelperProvider((itemId: episode.id!, downloadId: null))
                 .future);
         if (context.mounted) {
-          context.pushNamed(parentPath + ScreenPaths.player,
+          await context.pushNamed(parentPath + ScreenPaths.player,
               queryParameters: {
-                "startTimeTicks":
-                    episode.userData?.playbackPositionTicks?.toString(),
+                "startTimeTicks": (resumeFrom[episode.id] ??
+                        episode.userData?.playbackPositionTicks)
+                    ?.toString(),
                 "title": episode.name!
               },
-              extra: playbackInfo);
+              extra: playerHelper);
+          final ticks = resumeTicks(playerHelper.player.state);
+          if (ticks != null) resumeFrom[episode.id!] = ticks;
         }
       },
       onSelectedMenuItem: onSelected,

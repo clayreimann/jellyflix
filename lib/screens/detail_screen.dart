@@ -18,6 +18,7 @@ import 'package:jellyflix/components/item_carousel.dart';
 import 'package:jellyflix/models/screen_paths.dart';
 import 'package:jellyflix/models/skeleton_item.dart';
 import 'package:jellyflix/providers/api_provider.dart';
+import 'package:jellyflix/services/resume_position.dart';
 import 'package:jellyflix/components/description_text.dart';
 import 'package:jellyflix/components/episode_list.dart';
 import 'package:jellyflix/components/item_information_details.dart';
@@ -37,6 +38,8 @@ class DetailScreen extends HookConsumerWidget {
     final StreamController<List<BaseItemDto>> episodeStreamController =
         useStreamController();
     final playButtonHovered = useState(false);
+    // by item id, newer than the loaded user data
+    final resumeFrom = useRef(<String, int>{}).value;
 
     final scrollController = useScrollController();
     final appBarColorTransaparent = useState(true);
@@ -283,6 +286,7 @@ class DetailScreen extends HookConsumerWidget {
                           markedAsPlayed: markedAsPlayed,
                           streamController: episodeStreamController,
                           goToPlayerScreen: goToPlayerScreen,
+                          resumeFrom: resumeFrom,
                         ),
                       ),
 
@@ -301,7 +305,8 @@ class DetailScreen extends HookConsumerWidget {
                               episodeStreamController: episodeStreamController,
                               data: data,
                               markedAsPlayed: markedAsPlayed,
-                              itemId: itemId)
+                              itemId: itemId,
+                              resumeFrom: resumeFrom)
                           : const SizedBox(),
                       data.people != null && data.people!.isNotEmpty
                           ? Padding(
@@ -401,18 +406,18 @@ class DetailScreen extends HookConsumerWidget {
     );
   }
 
-  Future<void> goToPlayerScreen(WidgetRef ref, String itemId,
+  Future<int?> goToPlayerScreen(WidgetRef ref, String itemId,
       int playbackStartTicks, BuildContext context, String title,
       {String? downloadId}) async {
     var playerHelper = await ref.read(
         playerHelperProvider((itemId: itemId, downloadId: downloadId)).future);
-    if (context.mounted) {
-      context.pushNamed(parentPath + ScreenPaths.player,
-          queryParameters: {
-            "startTimeTicks": playbackStartTicks.toString(),
-            "title": title
-          },
-          extra: playerHelper);
-    }
+    if (!context.mounted) return null;
+    await context.pushNamed(parentPath + ScreenPaths.player,
+        queryParameters: {
+          "startTimeTicks": playbackStartTicks.toString(),
+          "title": title
+        },
+        extra: playerHelper);
+    return resumeTicks(playerHelper.player.state);
   }
 }

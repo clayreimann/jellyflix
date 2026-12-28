@@ -8,6 +8,7 @@ import 'package:jellyflix/models/screen_paths.dart';
 import 'package:jellyflix/providers/api_provider.dart';
 import 'package:async/async.dart';
 import 'package:jellyflix/providers/player_helper_provider.dart';
+import 'package:jellyflix/services/resume_position.dart';
 
 import 'package:tentacle/tentacle.dart';
 
@@ -75,6 +76,8 @@ class ImageBannerState extends ConsumerState<ImageBanner> {
   RestartableTimer? _timer;
   bool hovered = false;
   bool playButtonPressed = false;
+  // by item id, newer than the loaded user data
+  final _resumeFrom = <String, int>{};
 
   @override
   void initState() {
@@ -222,7 +225,8 @@ class ImageBannerState extends ConsumerState<ImageBanner> {
       });
       try {
         var itemId = item.id;
-        var playbackStartTicks = item.userData?.playbackPositionTicks ?? 0;
+        var playbackStartTicks =
+            _resumeFrom[item.id] ?? item.userData?.playbackPositionTicks ?? 0;
         if (item.type == BaseItemKind.series) {
           List<BaseItemDto> continueWatching = await ref
               .read(apiProvider)
@@ -250,14 +254,20 @@ class ImageBannerState extends ConsumerState<ImageBanner> {
         final playerHelper = await ref.read(
             playerHelperProvider((itemId: itemId, downloadId: null)).future);
         if (context.mounted) {
-          context.pushNamed(
+          // not awaited, so the button frees up while the player is open
+          context
+              .pushNamed(
             widget.parentPath + ScreenPaths.player,
             queryParameters: {
               "startTimeTicks": playbackStartTicks.toString(),
               "title": item.name
             },
             extra: playerHelper,
-          );
+          )
+              .then((_) {
+            final ticks = resumeTicks(playerHelper.player.state);
+            if (ticks != null) _resumeFrom[itemId!] = ticks;
+          });
           await Future.delayed(const Duration(seconds: 1));
         }
       } finally {

@@ -17,6 +17,7 @@ class EpisodeList extends HookConsumerWidget {
     required this.itemId,
     required this.episodeStreamController,
     required this.parentPath,
+    required this.resumeFrom,
   });
 
   final BaseItemDto data;
@@ -24,6 +25,7 @@ class EpisodeList extends HookConsumerWidget {
   final String itemId;
   final StreamController<List<BaseItemDto>> episodeStreamController;
   final String parentPath;
+  final Map<String, int> resumeFrom;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -99,11 +101,13 @@ class EpisodeList extends HookConsumerWidget {
                       return EpisodeListTile(
                         parentPath: parentPath,
                         episode: item,
+                        resumeFrom: resumeFrom,
                         onSelected: (value) async {
                           if (value == 'mark_as_played') {
                             await ref.read(apiProvider).markAsPlayed(
                                 itemId: item.id!,
                                 played: !item.userData!.played!);
+                            resumeFrom.remove(item.id);
                             if (markedAsPlayed.value == true &&
                                 item.userData!.played!) {
                               markedAsPlayed.value = false;
