@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -75,8 +73,15 @@ class FakeApiService implements ApiService {
       // nothing listens here: images are skipped, media tasks stay queued
       serverAdress: "http://127.0.0.1:9");
 
+  /// Called when the request headers are read: for the artwork, then for the
+  /// media task, right before it is enqueued.
+  void Function()? onHeaders;
+
   @override
-  Map<String, String> headers = {};
+  Map<String, String> get headers {
+    onHeaders?.call();
+    return {};
+  }
 
   @override
   String getImageUrl(String id, ImageType type) => "/$id/${type.name}";

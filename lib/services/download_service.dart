@@ -15,6 +15,7 @@ import 'package:jellyflix/models/download_metadata.dart';
 import 'package:jellyflix/navigation/app_router.dart';
 import 'package:jellyflix/providers/scaffold_key.dart';
 import 'package:jellyflix/services/api_service.dart';
+import 'package:jellyflix/services/async_lock.dart';
 import 'package:jellyflix/services/connectivity_service.dart';
 import 'package:jellyflix/services/storage_service.dart';
 
@@ -93,9 +94,22 @@ class DownloadService {
   /// reached a final state. Updated by [calculateProgress].
   bool isDownloading = false;
 
+  /// Starting, resuming, canceling and removing each take several awaited
+  /// steps on the same folder and task, and must not interleave.
+  final AsyncLock _lock = AsyncLock();
+
+  /// The start in progress: set from [downloadItem] until the task is
+  /// enqueued, the start failed or it was canceled. Each start has its own
+  /// token, so canceling one doesn't affect the next one.
+  CancelToken? _starting;
+
   /// True while [_startDownload] prepares the folder and enqueues the task,
   /// before the downloader knows about the task.
-  bool _isStarting = false;
+  bool get _isStarting => _starting != null;
+
+  /// Counts cancellations and removals, so a resume that was overtaken by
+  /// one doesn't start the download again.
+  int _removals = 0;
 
   factory DownloadService(
     api, {
@@ -216,55 +230,106 @@ class DownloadService {
     int? subtitleStreamIndex,
     required int downloadBitrate,
   }) {
+    if (_isStarting) {
+      return;
+    }
     isDownloading = true;
-    _isStarting = true;
+    var token = _starting = CancelToken();
     logger.verbose("Downloads: Downloading item: $itemId");
-    _startDownload(
+    _lock.run(() async {
+      try {
+        await _startDownload(
           audioStreamIndex: audioStreamIndex,
           subtitleStreamIndex: subtitleStreamIndex,
           downloadBitrate: downloadBitrate,
-        )
-        .catchError((Object error, StackTrace stackTrace) async {
-          isDownloading = false;
-          var l10n = _localizations();
-          if (error is InsufficientStorageException) {
-            // Nothing was changed yet: an interrupted download stays as it is.
-            logger.warning("Downloads: $error");
-            rootScaffoldMessengerKey.currentState?.showSnackBar(
-              SnackBar(
-                content: Text(
-                  l10n?.notEnoughStorage(
-                        _formatGigabytes(error.requiredBytes),
-                        _formatGigabytes(error.availableBytes),
-                      ) ??
-                      error.toString(),
-                ),
-              ),
-            );
-            return;
-          }
-          logger.error(
-            "Downloads: Error downloading item: $itemId: $stackTrace",
-            error: error,
-          );
-          rootScaffoldMessengerKey.currentState?.showSnackBar(
-            SnackBar(content: Text(l10n?.downloadFailed ?? "Download failed")),
-          );
-          // don't leave a half-prepared folder behind that looks like a download
-          await removeDownload();
-        })
-        .whenComplete(() => _isStarting = false);
+          token: token,
+        );
+      } catch (error, stackTrace) {
+        await _handleStartError(error, stackTrace, token);
+      } finally {
+        if (identical(_starting, token)) {
+          _starting = null;
+        }
+      }
+    }).ignore();
+  }
+
+  /// Runs inside [_lock], as part of the failed start.
+  Future<void> _handleStartError(
+    Object error,
+    StackTrace stackTrace,
+    CancelToken token,
+  ) async {
+    if (token.isCancelled) {
+      // Whoever canceled is waiting for the lock and cleans up.
+      logger.verbose("Downloads: Start of item $itemId canceled");
+      return;
+    }
+    isDownloading = false;
+    var l10n = _localizations();
+    if (error is InsufficientStorageException) {
+      // Nothing was changed yet: an interrupted download stays as it is.
+      logger.warning("Downloads: $error");
+      rootScaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            l10n?.notEnoughStorage(
+                  _formatGigabytes(error.requiredBytes),
+                  _formatGigabytes(error.availableBytes),
+                ) ??
+                error.toString(),
+          ),
+        ),
+      );
+      return;
+    }
+    logger.error(
+      "Downloads: Error downloading item: $itemId: $stackTrace",
+      error: error,
+    );
+    rootScaffoldMessengerKey.currentState?.showSnackBar(
+      SnackBar(content: Text(l10n?.downloadFailed ?? "Download failed")),
+    );
+    // don't leave a half-prepared folder behind that looks like a download
+    await _removeDownload();
+  }
+
+  /// Waits for [request], or throws as soon as [token] is canceled, so a
+  /// slow server doesn't hold up a cancel.
+  static Future<T> _unlessCanceled<T>(CancelToken token, Future<T> request) =>
+      Future.any([
+        request,
+        token.whenCancel.then<T>((e) => throw e),
+      ]);
+
+  static void _throwIfCanceled(CancelToken token) {
+    if (token.isCancelled) {
+      throw token.cancelError!;
+    }
+  }
+
+  /// Writes via a temporary file and a rename, so a progress check or a list
+  /// row never reads a half-written file.
+  static Future<void> _writeAtomically(String path, String contents) async {
+    var temporary = File("$path.tmp");
+    await temporary.writeAsString(contents, flush: true);
+    await temporary.rename(path);
   }
 
   Future<void> _startDownload({
     int? audioStreamIndex,
     int? subtitleStreamIndex,
     required int downloadBitrate,
+    required CancelToken token,
   }) async {
-    PlaybackInfoResponse playbackInfo = await getDownloadInfo(
-      downloadBitrate: downloadBitrate,
-      audioStreamIndex: audioStreamIndex,
-      subtitleStreamIndex: subtitleStreamIndex,
+    _throwIfCanceled(token);
+    PlaybackInfoResponse playbackInfo = await _unlessCanceled(
+      token,
+      getDownloadInfo(
+        downloadBitrate: downloadBitrate,
+        audioStreamIndex: audioStreamIndex,
+        subtitleStreamIndex: subtitleStreamIndex,
+      ),
     );
     logger.verbose("Downloads: PlaybackInfo: $playbackInfo");
 
@@ -290,6 +355,7 @@ class DownloadService {
 
     int? estimatedSize = _estimateSize(source, transcoded, downloadBitrate);
     await _checkAvailableSpace(estimatedSize);
+    _throwIfCanceled(token);
 
     var itemDirectory = await _getItemDirectory();
     if (await Directory(itemDirectory).exists()) {
@@ -307,7 +373,7 @@ class DownloadService {
         .firstOrNull;
     String? subtitleFileName;
     if (subtitle != null && _needsSubtitleFile(subtitle, transcoded)) {
-      subtitleFileName = await _downloadSubtitle(subtitle);
+      subtitleFileName = await _downloadSubtitle(subtitle, token);
       logger.verbose("Downloads: Subtitle downloaded: $subtitleFileName");
     }
 
@@ -317,7 +383,10 @@ class DownloadService {
         .firstOrNull
         ?.value;
 
-    BaseItemDto itemDetails = await _api.getItemDetails(itemId);
+    BaseItemDto itemDetails = await _unlessCanceled(
+      token,
+      _api.getItemDetails(itemId),
+    );
     var metadata = DownloadMetadata(
       id: itemId,
       name: itemDetails.name!,
@@ -338,8 +407,10 @@ class DownloadService {
       playSessionId: playbackInfo.playSessionId,
       deviceId: deviceId,
     );
-    await File("$itemDirectory${Platform.pathSeparator}metadata.json")
-        .writeAsString(jsonEncode(metadata.toJson()));
+    await _writeAtomically(
+      "$itemDirectory${Platform.pathSeparator}metadata.json",
+      jsonEncode(metadata.toJson()),
+    );
     // the item now has metadata, so it can be listed
     _notifyChanged();
 
@@ -351,23 +422,16 @@ class DownloadService {
       subtitleFileName: subtitleFileName,
     );
 
-    await _downloadImage(itemDirectory);
+    await _downloadImage(itemDirectory, token);
+    _throwIfCanceled(token);
     _notifyChanged();
-
-    // Canceled while preparing: don't enqueue, and remove what was written
-    // after the cancellation deleted the folder.
-    if (!_isStarting) {
-      if (await Directory(itemDirectory).exists()) {
-        await Directory(itemDirectory).delete(recursive: true);
-      }
-      return;
-    }
 
     await _enqueueMediaTask(
       url: url,
       fileName: fileName,
       transcoded: transcoded,
       displayName: _displayName(itemDetails),
+      token: token,
     );
   }
 
@@ -515,6 +579,7 @@ class DownloadService {
     required String fileName,
     required bool transcoded,
     required String displayName,
+    required CancelToken token,
   }) async {
     if (Platform.isAndroid) {
       // Needed for the foreground service / UIDT notification (Android 13+).
@@ -522,10 +587,13 @@ class DownloadService {
         PermissionType.notifications,
       );
       if (status != PermissionStatus.granted) {
-        await FileDownloader().permissions.request(
-          PermissionType.notifications,
+        // the prompt can stay open for a while
+        await _unlessCanceled(
+          token,
+          FileDownloader().permissions.request(PermissionType.notifications),
         );
       }
+      _throwIfCanceled(token);
     }
 
     var l10n = _localizations();
@@ -583,9 +651,13 @@ class DownloadService {
   }
 
   /// Downloads [subtitle] into the item folder and returns its file name.
-  Future<String> _downloadSubtitle(MediaStream subtitle) async {
-    var externalSubtitle = await _api.getExternalSubtitle(
-      deliveryUrl: subtitle.deliveryUrl!,
+  Future<String> _downloadSubtitle(
+    MediaStream subtitle,
+    CancelToken token,
+  ) async {
+    var externalSubtitle = await _unlessCanceled(
+      token,
+      _api.getExternalSubtitle(deliveryUrl: subtitle.deliveryUrl!),
     );
     String fileName = subtitle.deliveryUrl!.split("?")[0].split("/").last;
     await File("${await _getItemDirectory()}${Platform.pathSeparator}$fileName")
@@ -593,12 +665,13 @@ class DownloadService {
     return fileName;
   }
 
-  Future<void> _downloadImage(String itemDirectory) async {
+  Future<void> _downloadImage(String itemDirectory, CancelToken token) async {
     var imagePath = "$itemDirectory${Platform.pathSeparator}image.jpg";
     try {
       await _dio.download(
         _api.getImageUrl(itemId, ImageType.backdrop),
         imagePath,
+        cancelToken: token,
       );
     } on DioException catch (e) {
       if (e.response?.statusCode != 404) {
@@ -609,6 +682,7 @@ class DownloadService {
         await _dio.download(
           _api.getImageUrl(itemId, ImageType.primary),
           imagePath,
+          cancelToken: token,
         );
       } on DioException catch (e) {
         logger.warning("Downloads: Could not download primary image: $e");
@@ -692,9 +766,10 @@ class DownloadService {
       });
     });
 
-    await File(
+    await _writeAtomically(
       "${await _getItemDirectory()}${Platform.pathSeparator}playback_info.json",
-    ).writeAsString(PlaybackInfoResponseSerializer.toJson(updatedInfo));
+      PlaybackInfoResponseSerializer.toJson(updatedInfo),
+    );
   }
 
   Future<PlaybackInfoResponse> getPlaybackInfoFromFile() async {
@@ -756,33 +831,51 @@ class DownloadService {
   /// A paused original-file download continues where it stopped. Everything
   /// else is started again with the options it was started with; for a
   /// transcode this means from the beginning.
-  Future<void> resumeDownload() async {
+  ///
+  /// Does nothing if the download is already on its way, e.g. because of a
+  /// double tap.
+  Future<void> resumeDownload() {
+    var removals = _removals;
+    return _lock.run(() => _resumeDownload(removals));
+  }
+
+  Future<void> _resumeDownload(int removals) async {
+    if (_isStarting || removals != _removals) {
+      return;
+    }
     var metadata = await _readMetadata();
     if (metadata == null || metadata.isLegacy) {
       // Downloads of the old implementation can't be continued.
       logger.warning("Downloads: Can't resume download of item $itemId");
-      await removeDownload();
-      rootScaffoldMessengerKey.currentState?.showSnackBar(
-        SnackBar(
-          content: Text(
-            AppLocalizations.of(navigatorKey.currentContext!)!
-                .couldNotResumeDownload,
-          ),
-        ),
-      );
+      await _removeDownload();
+      var message = _localizations()?.couldNotResumeDownload;
+      if (message != null) {
+        rootScaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text(message)),
+        );
+      }
       return;
     }
 
     var record = await FileDownloader().database.recordForId(_taskId);
+    if (_isActive(record)) {
+      return;
+    }
     if (record != null && record.status == TaskStatus.paused) {
       isDownloading = true;
       if (await FileDownloader().resume(record.task as DownloadTask)) {
+        await _waitUntilResumed(removals);
         return;
       }
     }
 
     await FileDownloader().cancelTaskWithId(_taskId);
     await FileDownloader().database.deleteRecordWithId(_taskId);
+    if (removals != _removals) {
+      // canceled meanwhile
+      return;
+    }
+    // Not awaited: it runs when this resume has released the lock.
     downloadItem(
       audioStreamIndex: metadata.audioStreamIndex,
       subtitleStreamIndex: metadata.subtitleStreamIndex,
@@ -790,9 +883,40 @@ class DownloadService {
     );
   }
 
+  static bool _isActive(TaskRecord? record) => const [
+    TaskStatus.enqueued,
+    TaskStatus.running,
+    TaskStatus.waitingToRetry,
+  ].contains(record?.status);
+
+  /// The record says "paused" until the downloader reports the resumed task.
+  /// Until then a second resume would restart the download from scratch.
+  Future<void> _waitUntilResumed(int removals) async {
+    for (var i = 0; i < 20 && removals == _removals; i++) {
+      var record = await FileDownloader().database.recordForId(_taskId);
+      if (record?.status != TaskStatus.paused) {
+        return;
+      }
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
   /// Removes the downloaded files and any task of this item.
-  Future<void> removeDownload() async {
-    _isStarting = false;
+  Future<void> removeDownload() {
+    _cancelStart();
+    return _lock.run(_removeDownload);
+  }
+
+  /// Stops a start in progress, which then releases [_lock].
+  void _cancelStart() {
+    _removals++;
+    isDownloading = false;
+    _starting?.cancel();
+    _starting = null;
+  }
+
+  /// Runs inside [_lock].
+  Future<void> _removeDownload() async {
     if (_isDownloaderSupported) {
       await FileDownloader().cancelTaskWithId(_taskId);
       await FileDownloader().database.deleteRecordWithId(_taskId);
@@ -804,9 +928,28 @@ class DownloadService {
     _notifyChanged();
   }
 
+  /// Reports the progress every [interval] seconds. A failed check is tried
+  /// again on the next tick; the error is only reported once it persists, and
+  /// the checks go on.
   Stream<int?> downloadProgress(int interval) async* {
+    var failures = 0;
     while (true) {
-      yield await calculateProgress();
+      int? progress;
+      Object? error;
+      StackTrace? stackTrace;
+      try {
+        progress = await calculateProgress();
+        failures = 0;
+      } catch (e, s) {
+        error = e;
+        stackTrace = s;
+        failures++;
+      }
+      if (error == null) {
+        yield progress;
+      } else if (failures == 3) {
+        yield* Stream<int?>.error(error, stackTrace);
+      }
       await Future.delayed(Duration(seconds: interval));
     }
   }
@@ -911,9 +1054,18 @@ class DownloadService {
   }
 
   Future<void> cancelDownload() async {
-    isDownloading = false;
-    var metadata = await _readMetadata();
-    await removeDownload();
+    _cancelStart();
+    var metadata = await _lock.run(() async {
+      DownloadMetadata? metadata;
+      try {
+        metadata = await _readMetadata();
+      } catch (e) {
+        // only needed to stop the transcode
+        logger.warning("Downloads: Could not read metadata of $itemId: $e");
+      }
+      await _removeDownload();
+      return metadata;
+    });
 
     // Closing the connection ends a progressive transcode on the server, but
     // stop it explicitly in case the request is still pending.
