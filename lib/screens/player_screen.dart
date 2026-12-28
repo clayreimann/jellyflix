@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:jellyflix/l10n/generated/app_localizations.dart';
+import 'package:jellyflix/navigation/player_hold_refresh.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -39,6 +40,7 @@ class _PlayerSreenState extends ConsumerState<PlayerScreen> {
 
   @override
   void initState() {
+    openPlayers.value++;
     logger = ref.read(loggerProvider);
 
     playbackHelper = widget.playerHelper;
@@ -105,6 +107,7 @@ class _PlayerSreenState extends ConsumerState<PlayerScreen> {
   @override
   void dispose() {
     player.dispose();
+    openPlayers.value--;
     super.dispose();
   }
 

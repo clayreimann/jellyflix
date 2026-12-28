@@ -34,6 +34,9 @@ class AppRouter {
     _ref = ref;
   }
 
+  late final PlayerHoldRefresh _holdRefresh = PlayerHoldRefresh(
+      _ref.watch(authStateStreamControllerProvider).stream, () => _goRouter);
+
   late final GoRouter _goRouter = GoRouter(
     debugLogDiagnostics: true,
     initialLocation: ScreenPaths.login,
@@ -224,14 +227,14 @@ class AppRouter {
             !isGoingToPlayer &&
             !isGoingToProfile &&
             !isGoingToLogin &&
-            !isGoingToLoading) {
+            !isGoingToLoading &&
+            !_holdRefresh.holdRedirect()) {
           return ScreenPaths.downloads;
         }
         return null;
       }
     },
-    refreshListenable: PlayerHoldRefresh(
-        _ref.watch(authStateStreamControllerProvider).stream, () => _goRouter),
+    refreshListenable: _holdRefresh,
     navigatorKey: navigatorKey,
   );
 

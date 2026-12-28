@@ -18,6 +18,18 @@ class Player extends StatefulWidget {
 
 class PlayerState extends State<Player> {
   @override
+  void initState() {
+    super.initState();
+    openPlayers.value++;
+  }
+
+  @override
+  void dispose() {
+    openPlayers.value--;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => const SizedBox();
 }
 
@@ -26,34 +38,54 @@ void main() {
   late PlayerHoldRefresh refresh;
   late GoRouter router;
   late int refreshes;
+  late bool online;
 
   Future<void> start(WidgetTester tester) async {
     events = StreamController<void>.broadcast();
     refresh = PlayerHoldRefresh(events.stream, () => router);
     refreshes = 0;
+    online = true;
     router = GoRouter(
       initialLocation: '/home',
       refreshListenable: refresh,
       redirect: (context, state) async {
         await Future<void>.delayed(const Duration(milliseconds: 10));
-        return null;
+        final path = state.matchedLocation;
+        return online || isPlayerLocation(path) || refresh.holdRedirect()
+            ? null
+            : '/downloads';
       },
       routes: [
         StatefulShellRoute.indexedStack(
           builder: (context, state, shell) => shell,
           branches: [
-            StatefulShellBranch(routes: [
-              GoRoute(
-                path: '/home',
-                builder: (context, state) => const SizedBox(),
-                routes: [
-                  GoRoute(
-                    path: 'player',
-                    builder: (context, state) => Player(state.extra as Extra),
-                  ),
-                ],
-              ),
-            ]),
+            StatefulShellBranch(
+              routes: [
+                GoRoute(
+                  path: '/home',
+                  builder: (context, state) => const SizedBox(),
+                  routes: [
+                    GoRoute(
+                      path: 'player',
+                      pageBuilder: (context, state) => CustomTransitionPage(
+                        key: state.pageKey,
+                        child: Player(state.extra as Extra),
+                        transitionsBuilder: (context, animation, _, child) =>
+                            FadeTransition(opacity: animation, child: child),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            StatefulShellBranch(
+              routes: [
+                GoRoute(
+                  path: '/downloads',
+                  builder: (context, state) => const SizedBox(),
+                ),
+              ],
+            ),
           ],
         ),
       ],
@@ -63,10 +95,9 @@ void main() {
       refresh.dispose();
       events.close();
     });
-    await tester.pumpWidget(WidgetsApp.router(
-      color: const Color(0xFF000000),
-      routerConfig: router,
-    ));
+    await tester.pumpWidget(
+      WidgetsApp.router(color: const Color(0xFF000000), routerConfig: router),
+    );
     await tester.pumpAndSettle();
     refresh.addListener(() => refreshes++);
   }
@@ -102,6 +133,7 @@ void main() {
 
     router.pop();
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 20));
     expect(find.byType(Player), findsNothing);
     expect(refreshes, 1);
   });
@@ -111,7 +143,8 @@ void main() {
     final extra = Extra();
     router.push('/home/player', extra: extra);
     await tester.pump(const Duration(milliseconds: 20));
-    final state = tester.state<PlayerState>(find.byType(Player));
+    final player = find.byType(Player, skipOffstage: false);
+    final state = tester.state<PlayerState>(player);
     await event(tester);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -119,4 +152,28 @@ void main() {
     expect(state.widget.extra, same(extra));
     expect(refreshes, 0);
   });
+
+  for (final notified in [true, false]) {
+    testWidgets('closing the player offline disposes it, event: $notified', (
+      tester,
+    ) async {
+      await start(tester);
+      router.push('/home/player', extra: Extra());
+      await tester.pumpAndSettle();
+      final state = tester.state<PlayerState>(find.byType(Player));
+
+      online = false;
+      if (notified) await event(tester);
+      await tester.pumpAndSettle();
+      router.pop();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pumpAndSettle();
+
+      expect(state.mounted, isFalse);
+      expect(openPlayers.value, 0);
+      expect(refreshes, 1);
+      expect(router.routerDelegate.currentConfiguration.uri.path, '/downloads');
+    });
+  }
 }
