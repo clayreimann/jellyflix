@@ -65,6 +65,16 @@ class DownloadService {
 
   static final Map<String, DownloadService> _instances = {};
 
+  static final StreamController<String> _changes =
+      StreamController<String>.broadcast();
+
+  /// Emits an item id whenever a download is added or removed (or its
+  /// artwork lands on disk), so lists of downloads can refresh while they
+  /// stay on screen. Empty when all downloads were removed.
+  static Stream<String> get changes => _changes.stream;
+
+  void _notifyChanged() => _changes.add(itemId);
+
   final ApiService _api;
   late final String itemId;
   late final ConnectivityService connectivityService;
@@ -330,6 +340,8 @@ class DownloadService {
     );
     await File("$itemDirectory${Platform.pathSeparator}metadata.json")
         .writeAsString(jsonEncode(metadata.toJson()));
+    // the item now has metadata, so it can be listed
+    _notifyChanged();
 
     await _writePlaybackInfoToFile(
       playbackInfo,
@@ -340,6 +352,7 @@ class DownloadService {
     );
 
     await _downloadImage(itemDirectory);
+    _notifyChanged();
 
     // Canceled while preparing: don't enqueue, and remove what was written
     // after the cancellation deleted the folder.
@@ -788,6 +801,7 @@ class DownloadService {
     if (await Directory(itemDirectory).exists()) {
       await Directory(itemDirectory).delete(recursive: true);
     }
+    _notifyChanged();
   }
 
   Stream<int?> downloadProgress(int interval) async* {
@@ -926,9 +940,19 @@ class DownloadService {
       Platform.isLinux;
 
   static Future<void> cancelAndDeleteAllDownloads() async {
-    for (DownloadService instance in _instances.values) {
-      if (instance.isDownloading) {
+    // A copy: an instance is added for every item whose download button is
+    // shown, which can happen while this awaits.
+    for (DownloadService instance in _instances.values.toList()) {
+      if (!instance.isDownloading) {
+        continue;
+      }
+      try {
         await instance.cancelDownload();
+      } catch (e) {
+        // the folder is deleted below anyway
+        instance.logger.warning(
+          "Downloads: Could not cancel ${instance.itemId}: $e",
+        );
       }
     }
     if (_isDownloaderSupported) {
@@ -940,14 +964,13 @@ class DownloadService {
     if (await Directory(downloadDir).exists()) {
       await Directory(downloadDir).delete(recursive: true);
     }
+    _changes.add("");
     // show snackbar
-    rootScaffoldMessengerKey.currentState?.showSnackBar(
-      SnackBar(
-        content: Text(
-          AppLocalizations.of(navigatorKey.currentContext!)!
-              .allDownloadsRemoved,
-        ),
-      ),
-    );
+    var message = _localizations()?.allDownloadsRemoved;
+    if (message != null) {
+      rootScaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
   }
 }
