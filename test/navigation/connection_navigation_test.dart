@@ -89,7 +89,7 @@ void main() {
       connectivityProvider.overrideWithValue(connectivity),
       apiProvider.overrideWithValue(_EmptyApi()),
       databaseProvider.overrideWith((ref, name) => MemoryDatabase()),
-      getDownloadsProvider.overrideWith((ref) => <String>[]),
+      getDownloadsProvider.overrideWith((ref) async => <String>[]),
     ]);
     addTearDown(container.dispose);
     container.read(authStateProvider.notifier).state = AuthState.loggedIn;
