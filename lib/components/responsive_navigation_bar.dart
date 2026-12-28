@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:jellyflix/components/jfx_layout.dart';
@@ -8,7 +7,7 @@ import 'package:jellyflix/models/auth_state.dart';
 import 'package:jellyflix/l10n/generated/app_localizations.dart';
 import 'package:jellyflix/providers/auth_provider.dart';
 
-class ResponsiveNavigationBar extends HookConsumerWidget {
+class ResponsiveNavigationBar extends ConsumerWidget {
   final StatefulNavigationShell navigationShell;
 
   const ResponsiveNavigationBar({Key? key, required this.navigationShell})
@@ -16,10 +15,7 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final selectedIndex = useState(
-        ref.read(authStateProvider.notifier).state == AuthState.offline
-            ? 2
-            : 0);
+    final selectedIndex = navigationShell.currentIndex;
     final JfxLayout layout = JfxLayout.scalingLayout(context);
 
     return Scaffold(
@@ -51,20 +47,10 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
                 child: NavigationRail(
                   backgroundColor: Colors.transparent,
                   minWidth: 55.0,
-                  selectedIndex:
-                      selectedIndex.value == 4 ? null : selectedIndex.value,
+                  selectedIndex: selectedIndex == 4 ? null : selectedIndex,
                   // Called when one tab is selected
-                  onDestinationSelected: (int index) async {
-                    bool online = await showOfflineSnackbar(
-                        context, ref.read(authStateProvider.notifier).state);
-                    if (online || index == 2) {
-                      selectedIndex.value = index;
-                    }
-                    navigationShell.goBranch(
-                      index,
-                      initialLocation: index == navigationShell.currentIndex,
-                    );
-                  },
+                  onDestinationSelected: (index) =>
+                      _select(context, ref, index),
 
                   trailing: Expanded(
                     child: Align(
@@ -72,7 +58,7 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
                       child: Container(
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(15),
-                          color: selectedIndex.value == 4
+                          color: selectedIndex == 4
                               ? Theme.of(context)
                                   .colorScheme
                                   .primary
@@ -80,12 +66,7 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
                               : Colors.transparent,
                         ),
                         child: IconButton(
-                            onPressed: () async {
-                              selectedIndex.value = 4;
-                              navigationShell.goBranch(4,
-                                  initialLocation:
-                                      navigationShell.currentIndex == 4);
-                            },
+                            onPressed: () => _select(context, ref, 4),
                             icon: const Icon(Icons.person_rounded)),
                       ),
                     ),
@@ -140,54 +121,26 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
                     NavigationDrawerTile(
                       icon: Icons.home_rounded,
                       label: AppLocalizations.of(context)!.home,
-                      selected: selectedIndex.value == 0,
-                      onTap: () async {
-                        bool online = await showOfflineSnackbar(context,
-                            ref.read(authStateProvider.notifier).state);
-                        if (online) {
-                          selectedIndex.value = 0;
-                        }
-                        navigationShell.goBranch(0,
-                            initialLocation: navigationShell.currentIndex == 0);
-                      },
+                      selected: selectedIndex == 0,
+                      onTap: () => _select(context, ref, 0),
                     ),
                     NavigationDrawerTile(
                       icon: Icons.search_rounded,
                       label: AppLocalizations.of(context)!.search,
-                      selected: selectedIndex.value == 1,
-                      onTap: () async {
-                        bool online = await showOfflineSnackbar(context,
-                            ref.read(authStateProvider.notifier).state);
-                        if (online) {
-                          selectedIndex.value = 1;
-                        }
-                        navigationShell.goBranch(1,
-                            initialLocation: navigationShell.currentIndex == 1);
-                      },
+                      selected: selectedIndex == 1,
+                      onTap: () => _select(context, ref, 1),
                     ),
                     NavigationDrawerTile(
                       icon: Icons.file_download_outlined,
                       label: AppLocalizations.of(context)!.downloads,
-                      selected: selectedIndex.value == 2,
-                      onTap: () async {
-                        selectedIndex.value = 2;
-                        navigationShell.goBranch(2,
-                            initialLocation: navigationShell.currentIndex == 2);
-                      },
+                      selected: selectedIndex == 2,
+                      onTap: () => _select(context, ref, 2),
                     ),
                     NavigationDrawerTile(
                       icon: Icons.video_library_outlined,
                       label: AppLocalizations.of(context)!.library,
-                      selected: selectedIndex.value == 3,
-                      onTap: () async {
-                        bool online = await showOfflineSnackbar(context,
-                            ref.read(authStateProvider.notifier).state);
-                        if (online) {
-                          selectedIndex.value = 3;
-                        }
-                        navigationShell.goBranch(3,
-                            initialLocation: navigationShell.currentIndex == 3);
-                      },
+                      selected: selectedIndex == 3,
+                      onTap: () => _select(context, ref, 3),
                     ),
                     const Expanded(
                       child: SizedBox(),
@@ -195,12 +148,8 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
                     NavigationDrawerTile(
                       icon: Icons.person_rounded,
                       label: AppLocalizations.of(context)!.profile,
-                      selected: selectedIndex.value == 4,
-                      onTap: () async {
-                        selectedIndex.value = 4;
-                        navigationShell.goBranch(4,
-                            initialLocation: navigationShell.currentIndex == 4);
-                      },
+                      selected: selectedIndex == 4,
+                      onTap: () => _select(context, ref, 4),
                     ),
                   ],
                 ),
@@ -215,24 +164,13 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
       ),
       bottomNavigationBar: MediaQuery.of(context).size.width < 640
           ? BottomNavigationBar(
-              currentIndex: selectedIndex.value,
+              currentIndex: selectedIndex,
               type: BottomNavigationBarType.fixed,
               backgroundColor: Colors.black26,
               unselectedItemColor: Colors.grey,
               selectedItemColor: Theme.of(context).colorScheme.primary,
               showUnselectedLabels: false,
-              // called when one tab is selected
-              onTap: (int index) async {
-                bool online = await showOfflineSnackbar(
-                    context, ref.read(authStateProvider.notifier).state);
-                if (online || index == 2 || index == 4) {
-                  selectedIndex.value = index;
-                }
-                navigationShell.goBranch(
-                  index,
-                  initialLocation: index == navigationShell.currentIndex,
-                );
-              },
+              onTap: (index) => _select(context, ref, index),
               // bottom tab items
               items: [
                   BottomNavigationBarItem(
@@ -255,21 +193,38 @@ class ResponsiveNavigationBar extends HookConsumerWidget {
     );
   }
 
-  Future<bool> showOfflineSnackbar(
-      BuildContext context, AuthState authState) async {
-    if (authState == AuthState.offline) {
-      if (context.mounted) {
+  Future<void> _select(BuildContext context, WidgetRef ref, int index) async {
+    // downloads (2) and profile (4) work offline
+    if (index != 2 &&
+        index != 4 &&
+        ref.read(authStateProvider) == AuthState.offline) {
+      await _checkServer(ref);
+      if (!context.mounted) return;
+      if (ref.read(authStateProvider) == AuthState.offline) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context)!.offlineNotice),
             duration: const Duration(seconds: 1),
           ),
         );
+        return;
       }
-      // is Offline
-      return false;
     }
-    // is Online
-    return true;
+    navigationShell.goBranch(
+      index,
+      initialLocation: index == navigationShell.currentIndex,
+    );
+  }
+
+  Future<void> _checkServer(WidgetRef ref) async {
+    ref.invalidate(updateServerReachableProvider);
+    // keeps the autoDispose provider alive until it answers
+    final subscription =
+        ref.listenManual(updateServerReachableProvider, (_, __) {});
+    try {
+      await ref.read(updateServerReachableProvider.future);
+    } finally {
+      subscription.close();
+    }
   }
 }

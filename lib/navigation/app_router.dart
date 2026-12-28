@@ -204,19 +204,18 @@ class AppRouter {
       // start connection check
       _ref.read(updateServerReachableProvider);
 
-      if (isConnected &&
-          (_ref.read(authStateProvider.notifier).state == AuthState.loggedIn ||
-              _ref.read(authStateProvider.notifier).state ==
-                  AuthState.loggedOut ||
-              _ref.read(authStateProvider.notifier).state ==
-                  AuthState.unknown)) {
+      final authState = _ref.read(authStateProvider.notifier).state;
+      // signed in stays put; the ping decides whether the server is gone
+      if (authState == AuthState.loggedIn ||
+          (isConnected &&
+              (authState == AuthState.loggedOut ||
+                  authState == AuthState.unknown))) {
         if ((isGoingToLogin || isGoingToLoading) &&
-            _ref.read(authStateProvider.notifier).state == AuthState.loggedIn) {
+            authState == AuthState.loggedIn) {
           return ScreenPaths.home;
         } else if (!isGoingToLogin &&
             !isGoingToLoading &&
-            _ref.read(authStateProvider.notifier).state ==
-                AuthState.loggedOut) {
+            authState == AuthState.loggedOut) {
           return ScreenPaths.login;
         }
         return null;
