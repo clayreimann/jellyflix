@@ -1,0 +1,122 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:jellyflix/navigation/player_hold_refresh.dart';
+
+class Extra {}
+
+class Player extends StatefulWidget {
+  const Player(this.extra, {super.key});
+
+  final Extra extra;
+
+  @override
+  State<Player> createState() => PlayerState();
+}
+
+class PlayerState extends State<Player> {
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+}
+
+void main() {
+  late StreamController<void> events;
+  late PlayerHoldRefresh refresh;
+  late GoRouter router;
+  late int refreshes;
+
+  Future<void> start(WidgetTester tester) async {
+    events = StreamController<void>.broadcast();
+    refresh = PlayerHoldRefresh(events.stream, () => router);
+    refreshes = 0;
+    router = GoRouter(
+      initialLocation: '/home',
+      refreshListenable: refresh,
+      redirect: (context, state) async {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return null;
+      },
+      routes: [
+        StatefulShellRoute.indexedStack(
+          builder: (context, state, shell) => shell,
+          branches: [
+            StatefulShellBranch(routes: [
+              GoRoute(
+                path: '/home',
+                builder: (context, state) => const SizedBox(),
+                routes: [
+                  GoRoute(
+                    path: 'player',
+                    builder: (context, state) => Player(state.extra as Extra),
+                  ),
+                ],
+              ),
+            ]),
+          ],
+        ),
+      ],
+    );
+    addTearDown(() {
+      router.dispose();
+      refresh.dispose();
+      events.close();
+    });
+    await tester.pumpWidget(WidgetsApp.router(
+      color: const Color(0xFF000000),
+      routerConfig: router,
+    ));
+    await tester.pumpAndSettle();
+    refresh.addListener(() => refreshes++);
+  }
+
+  Future<void> event(WidgetTester tester) async {
+    events.add(null);
+    await tester.idle();
+  }
+
+  testWidgets('refreshes at once without a player', (tester) async {
+    await start(tester);
+    await event(tester);
+    await tester.pumpAndSettle();
+    expect(refreshes, 1);
+  });
+
+  testWidgets('holds refreshes until the player is closed', (tester) async {
+    await start(tester);
+    final extra = Extra();
+    router.push('/home/player', extra: extra);
+    await event(tester);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final state = tester.state<PlayerState>(find.byType(Player));
+
+    await event(tester);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.state<PlayerState>(find.byType(Player)), same(state));
+    expect(state.widget.extra, same(extra));
+    expect(refreshes, 0);
+
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(Player), findsNothing);
+    expect(refreshes, 1);
+  });
+
+  testWidgets('a refresh right after the push keeps the page', (tester) async {
+    await start(tester);
+    final extra = Extra();
+    router.push('/home/player', extra: extra);
+    await tester.pump(const Duration(milliseconds: 20));
+    final state = tester.state<PlayerState>(find.byType(Player));
+    await event(tester);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.state<PlayerState>(find.byType(Player)), same(state));
+    expect(state.widget.extra, same(extra));
+    expect(refreshes, 0);
+  });
+}

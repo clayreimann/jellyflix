@@ -220,31 +220,35 @@ class ImageBannerState extends ConsumerState<ImageBanner> {
       setState(() {
         playButtonPressed = true;
       });
-      var itemId = item.id;
-      var playbackStartTicks = item.userData?.playbackPositionTicks ?? 0;
-      if (item.type == BaseItemKind.series) {
-        List<BaseItemDto> continueWatching =
-            await ref.read(apiProvider).getContinueWatching(parentId: item.id!);
-        if (continueWatching.isNotEmpty) {
-          itemId = continueWatching.first.id!;
-          playbackStartTicks =
-              continueWatching.first.userData!.playbackPositionTicks!;
-        } else {
-          List<BaseItemDto> result =
-              await ref.read(apiProvider).getNextUpEpisode(seriesId: item.id!);
-          if (result.isNotEmpty) {
-            itemId = result.first.id!;
+      try {
+        var itemId = item.id;
+        var playbackStartTicks = item.userData?.playbackPositionTicks ?? 0;
+        if (item.type == BaseItemKind.series) {
+          List<BaseItemDto> continueWatching = await ref
+              .read(apiProvider)
+              .getContinueWatching(parentId: item.id!);
+          if (continueWatching.isNotEmpty) {
+            itemId = continueWatching.first.id!;
+            playbackStartTicks =
+                continueWatching.first.userData!.playbackPositionTicks!;
           } else {
-            List<BaseItemDto> episodes =
-                await ref.read(apiProvider).getEpisodes(item.id!);
-            itemId = episodes.first.id!;
+            List<BaseItemDto> result = await ref
+                .read(apiProvider)
+                .getNextUpEpisode(seriesId: item.id!);
+            if (result.isNotEmpty) {
+              itemId = result.first.id!;
+            } else {
+              List<BaseItemDto> episodes =
+                  await ref.read(apiProvider).getEpisodes(item.id!);
+              itemId = episodes.first.id!;
+            }
           }
         }
-      }
-      if (itemId == null) {
-        return;
-      }
-      ref.read(streamPlayerHelperProvider(itemId).future).then((playerHelper) {
+        if (itemId == null) {
+          return;
+        }
+        final playerHelper = await ref.read(
+            playerHelperProvider((itemId: itemId, downloadId: null)).future);
         if (context.mounted) {
           context.pushNamed(
             widget.parentPath + ScreenPaths.player,
@@ -254,13 +258,15 @@ class ImageBannerState extends ConsumerState<ImageBanner> {
             },
             extra: playerHelper,
           );
-          Future.delayed(const Duration(seconds: 1), () {
-            setState(() {
-              playButtonPressed = false;
-            });
+          await Future.delayed(const Duration(seconds: 1));
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            playButtonPressed = false;
           });
         }
-      });
+      }
     };
   }
 }

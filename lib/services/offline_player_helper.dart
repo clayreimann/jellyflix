@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:jellyflix/models/download_metadata.dart';
+import 'package:jellyflix/services/api_service.dart';
+import 'package:jellyflix/services/playback_reporter.dart';
 import 'package:jellyflix/services/player_helper.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:tentacle/tentacle.dart';
@@ -8,12 +10,14 @@ import 'package:tentacle/tentacle.dart';
 class OfflinePlayerHelper extends PlayerHelper {
   late int bitrate;
   late final DownloadMetadata downloadMetadata;
+  final ApiService? reportTo;
 
   OfflinePlayerHelper(
       {required playbackInfo,
       required this.downloadMetadata,
       required logger,
-      String? mpvConfig})
+      String? mpvConfig,
+      this.reportTo})
       : super(
             playbackInfo: playbackInfo, logger: logger, mpvConfig: mpvConfig) {
     audioStream = getDefaultAudio();
@@ -40,6 +44,9 @@ class OfflinePlayerHelper extends PlayerHelper {
 
   @override
   Future<void> initStream(int startTimeTicks) async {
+    if (reportTo != null) {
+      _report(reportTo!, Duration(microseconds: startTimeTicks ~/ 10));
+    }
     String streamUrl = downloadMetadata.path!;
     player.open(
         Media(streamUrl, start: Duration(microseconds: startTimeTicks ~/ 10)));
@@ -58,6 +65,24 @@ class OfflinePlayerHelper extends PlayerHelper {
         trackStream?.cancel();
       }
     });
+  }
+
+  void _report(ApiService api, Duration start) {
+    // the session the download was made in is long gone
+    final info = playbackInfo.rebuild((b) => b..playSessionId = null);
+    int ticks(Duration position) => position.inMicroseconds * 10;
+    PlaybackReporter(
+      positions: player.stream.position,
+      start: start,
+      onStart: (position) =>
+          api.reportStartPlayback(ticks(position), info: info),
+      onProgress: (position) => api.reportPlaybackProgress(ticks(position),
+          audioStreamIndex: audioStream.index,
+          subtitleStreamIndex: subtitle.index,
+          info: info),
+      onStop: (position) => api.reportStopPlayback(ticks(position), info: info),
+      onError: (e) => logger.verbose("Player: Couldn't report progress: $e"),
+    );
   }
 
   // no additional logic needed for offline playback

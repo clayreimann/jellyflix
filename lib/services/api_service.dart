@@ -694,46 +694,54 @@ class ApiService {
     return popular;
   }
 
-  Future<void> reportStartPlayback(int positionTicks) async {
+  Future<void> reportStartPlayback(int positionTicks,
+      {PlaybackInfoResponse? info}) async {
+    final current = (info ?? playbackInfo)!;
     await _jellyfinApi!.getSessionApi().reportPlaybackStart(
         headers: headers,
         playbackStartInfo: PlaybackStartInfo((b) => b
-          ..itemId = playbackInfo!.mediaSources!.first.id!
-          ..mediaSourceId = playbackInfo!.mediaSources!.first.id!
+          ..itemId = current.mediaSources!.first.id!
+          ..mediaSourceId = current.mediaSources!.first.id!
           ..playbackStartTimeTicks =
               DateTime.now().millisecondsSinceEpoch * 10000
           ..positionTicks = positionTicks
-          ..playSessionId = playbackInfo!.playSessionId
+          ..playSessionId = current.playSessionId
           ..audioStreamIndex =
-              playbackInfo!.mediaSources!.first.defaultAudioStreamIndex
+              current.mediaSources!.first.defaultAudioStreamIndex
           ..subtitleStreamIndex =
-              playbackInfo!.mediaSources!.first.defaultSubtitleStreamIndex));
+              current.mediaSources!.first.defaultSubtitleStreamIndex));
   }
 
   Future<void> reportPlaybackProgress(int positionTicks,
-      {int? audioStreamIndex, int? subtitleStreamIndex}) async {
+      {int? audioStreamIndex,
+      int? subtitleStreamIndex,
+      PlaybackInfoResponse? info}) async {
+    final current = (info ?? playbackInfo)!;
     await _jellyfinApi!.getSessionApi().reportPlaybackProgress(
         headers: headers,
         playbackProgressInfo: PlaybackProgressInfo((b) => b
-          ..itemId = playbackInfo!.mediaSources!.first.id!
-          ..mediaSourceId = playbackInfo!.mediaSources!.first.id!
+          ..itemId = current.mediaSources!.first.id!
+          ..mediaSourceId = current.mediaSources!.first.id!
           ..positionTicks = positionTicks
-          ..playSessionId = playbackInfo!.playSessionId
+          ..playSessionId = current.playSessionId
           ..audioStreamIndex = audioStreamIndex ??
-              playbackInfo!.mediaSources!.first.defaultAudioStreamIndex
+              current.mediaSources!.first.defaultAudioStreamIndex
           ..subtitleStreamIndex = subtitleStreamIndex ??
-              playbackInfo!.mediaSources!.first.defaultSubtitleStreamIndex));
+              current.mediaSources!.first.defaultSubtitleStreamIndex));
   }
 
   reportStopPlayback(int positionTicks,
-      {String? itemId, String? playSessionId}) async {
+      {String? itemId,
+      String? playSessionId,
+      PlaybackInfoResponse? info}) async {
+    final current = info ?? playbackInfo;
     await _jellyfinApi!.getSessionApi().reportPlaybackStopped(
         headers: headers,
         playbackStopInfo: PlaybackStopInfo((b) => b
-          ..itemId = itemId ?? playbackInfo?.mediaSources?.first.id
-          ..mediaSourceId = itemId ?? playbackInfo?.mediaSources?.first.id
+          ..itemId = itemId ?? current?.mediaSources?.first.id
+          ..mediaSourceId = itemId ?? current?.mediaSources?.first.id
           ..positionTicks = positionTicks
-          ..playSessionId = playSessionId ?? playbackInfo?.playSessionId));
+          ..playSessionId = playSessionId ?? current?.playSessionId));
   }
 
   Future<List<BaseItemDto>> getNextUpEpisode({String? seriesId}) async {

@@ -402,9 +402,10 @@ class DetailScreen extends HookConsumerWidget {
   }
 
   Future<void> goToPlayerScreen(WidgetRef ref, String itemId,
-      int playbackStartTicks, BuildContext context, String title) async {
-    var playerHelper =
-        await ref.read(streamPlayerHelperProvider(itemId).future);
+      int playbackStartTicks, BuildContext context, String title,
+      {String? downloadId}) async {
+    var playerHelper = await ref.read(
+        playerHelperProvider((itemId: itemId, downloadId: downloadId)).future);
     if (context.mounted) {
       context.pushNamed(parentPath + ScreenPaths.player,
           queryParameters: {

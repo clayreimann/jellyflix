@@ -69,6 +69,7 @@ class JfxButtonRow extends StatelessWidget {
           onPressed: () async {
             String title;
             String itemId;
+            String? downloadId;
             int playbackStartTicks = 0;
             if (data.type == BaseItemKind.series) {
               List<BaseItemDto> continueWatching = await ref
@@ -95,12 +96,14 @@ class JfxButtonRow extends StatelessWidget {
               }
             } else {
               itemId = data.mediaSources!.first.id!;
+              downloadId = data.id;
               playbackStartTicks = data.userData!.playbackPositionTicks!;
               title = data.name!;
             }
             if (context.mounted) {
               await goToPlayerScreen(
-                  ref, itemId, playbackStartTicks, context, title);
+                  ref, itemId, playbackStartTicks, context, title,
+                  downloadId: downloadId);
             }
           },
           icon: const Padding(

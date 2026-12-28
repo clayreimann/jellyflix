@@ -58,8 +58,9 @@ class EpisodeListTile extends HookConsumerWidget {
           type: ImageType.primary,
           blurHash: episode.imageBlurHashes?.primary?[episode.id!]),
       onTap: () async {
-        var playbackInfo =
-            await ref.read(streamPlayerHelperProvider(episode.id!).future);
+        var playbackInfo = await ref.read(
+            playerHelperProvider((itemId: episode.id!, downloadId: null))
+                .future);
         if (context.mounted) {
           context.pushNamed(parentPath + ScreenPaths.player,
               queryParameters: {

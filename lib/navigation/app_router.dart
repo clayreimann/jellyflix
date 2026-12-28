@@ -6,6 +6,7 @@ import 'package:jellyflix/models/auth_state.dart';
 
 import 'package:jellyflix/components/responsive_navigation_bar.dart';
 import 'package:jellyflix/models/screen_paths.dart';
+import 'package:jellyflix/navigation/player_hold_refresh.dart';
 import 'package:jellyflix/providers/auth_provider.dart';
 import 'package:jellyflix/providers/connectivity_provider.dart';
 import 'package:jellyflix/screens/detail_screen.dart';
@@ -191,8 +192,7 @@ class AppRouter {
       return const LoadingScreen();
     },
     redirect: (context, state) async {
-      final isGoingToOfflinePlayer = state.matchedLocation ==
-          '${ScreenPaths.downloads}/${ScreenPaths.player}';
+      final isGoingToPlayer = isPlayerLocation(state.matchedLocation);
       final isGoingToDownloads = state.matchedLocation == ScreenPaths.downloads;
       final isGoingToLogin = state.matchedLocation == ScreenPaths.login ||
           state.matchedLocation.startsWith('${ScreenPaths.login}/');
@@ -222,7 +222,7 @@ class AppRouter {
         return null;
       } else {
         if (!isGoingToDownloads &&
-            !isGoingToOfflinePlayer &&
+            !isGoingToPlayer &&
             !isGoingToProfile &&
             !isGoingToLogin &&
             !isGoingToLoading) {
@@ -231,7 +231,8 @@ class AppRouter {
         return null;
       }
     },
-    refreshListenable: GoRouterRefreshStream(_ref),
+    refreshListenable: PlayerHoldRefresh(
+        _ref.watch(authStateStreamControllerProvider).stream, () => _goRouter),
     navigatorKey: navigatorKey,
   );
 
@@ -278,14 +279,5 @@ class AppRouter {
         ),
       ),
     ];
-  }
-}
-
-class GoRouterRefreshStream extends ChangeNotifier {
-  final Ref _ref;
-  GoRouterRefreshStream(this._ref) {
-    _ref.watch(authStateStreamControllerProvider).stream.listen((event) {
-      notifyListeners();
-    });
   }
 }
