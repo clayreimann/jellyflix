@@ -715,6 +715,7 @@ class ApiService {
   Future<void> reportPlaybackProgress(int positionTicks,
       {int? audioStreamIndex,
       int? subtitleStreamIndex,
+      bool isPaused = false,
       PlaybackInfoResponse? info}) async {
     final current = (info ?? playbackInfo)!;
     await _jellyfinApi!.getSessionApi().reportPlaybackProgress(
@@ -723,6 +724,7 @@ class ApiService {
           ..itemId = current.mediaSources!.first.id!
           ..mediaSourceId = current.mediaSources!.first.id!
           ..positionTicks = positionTicks
+          ..isPaused = isPaused
           ..playSessionId = current.playSessionId
           ..audioStreamIndex = audioStreamIndex ??
               current.mediaSources!.first.defaultAudioStreamIndex

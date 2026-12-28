@@ -5,64 +5,108 @@ import 'package:jellyflix/services/playback_reporter.dart';
 
 void main() {
   late StreamController<Duration> positions;
-  late DateTime time;
-  late List<(String, int)> reports;
+  late StreamController<bool> playing;
+  late List<(String, int, bool?)> reports;
 
   setUp(() {
     positions = StreamController<Duration>.broadcast(sync: true);
-    time = DateTime(2000);
+    playing = StreamController<bool>.broadcast(sync: true);
     reports = [];
   });
 
   void report() {
     PlaybackReporter(
       positions: positions.stream,
+      playing: playing.stream,
       start: const Duration(seconds: 60),
-      now: () => time,
-      onStart: (p) => reports.add(('start', p.inSeconds)),
-      onProgress: (p) => reports.add(('progress', p.inSeconds)),
-      onStop: (p) => reports.add(('stop', p.inSeconds)),
+      onStart: (p) => reports.add(('start', p.inSeconds, null)),
+      onProgress: (p, paused) => reports.add(('progress', p.inSeconds, paused)),
+      onStop: (p) => reports.add(('stop', p.inSeconds, null)),
     );
   }
 
-  void at(int elapsed, int position) {
-    time = DateTime(2000).add(Duration(seconds: elapsed));
-    positions.add(Duration(seconds: position));
-  }
+  void at(int seconds) => positions.add(Duration(seconds: seconds));
 
-  test('throttles progress and stops at the last position', () async {
+  Future<void> wait(WidgetTester tester, int seconds) =>
+      tester.pump(Duration(seconds: seconds));
+
+  testWidgets('reports the last position every interval', (tester) async {
     report();
-    at(1, 61);
-    at(5, 65);
-    at(9, 69);
-    at(10, 70);
-    at(11, 71);
+    at(61);
+    await wait(tester, 4);
+    expect(reports, [('start', 60, null)]);
+    at(65);
+    await wait(tester, 1);
+    expect(reports.last, ('progress', 65, false));
     await positions.close();
-    expect(reports,
-        [('start', 60), ('progress', 65), ('progress', 70), ('stop', 71)]);
   });
 
-  test('ignores zero', () async {
+  testWidgets('keeps reporting a pause at the same position', (tester) async {
     report();
-    at(10, 0);
+    playing.add(true);
+    at(62);
+    playing.add(false);
+    expect(reports.last, ('progress', 62, true));
+    await wait(tester, 5);
+    await wait(tester, 5);
+    expect(reports.skip(1), List.filled(3, ('progress', 62, true)));
     await positions.close();
-    expect(reports, [('start', 60), ('stop', 60)]);
   });
 
-  test('swallows failing reports', () async {
+  testWidgets('reports pause and resume at once, ignoring repeats', (
+    tester,
+  ) async {
+    report();
+    playing
+      ..add(true)
+      ..add(false)
+      ..add(false)
+      ..add(true)
+      ..add(true);
+    expect(reports.skip(1), [('progress', 60, true), ('progress', 60, false)]);
+    await positions.close();
+  });
+
+  testWidgets('initial buffering is not a pause', (tester) async {
+    report();
+    playing.add(false);
+    await wait(tester, 5);
+    expect(reports.skip(1), [('progress', 60, false)]);
+    await positions.close();
+  });
+
+  testWidgets('stops once and reports nothing after', (tester) async {
+    report();
+    playing.add(true);
+    at(70);
+    await positions.close();
+    playing.add(false);
+    await wait(tester, 20);
+    expect(reports, [('start', 60, null), ('stop', 70, null)]);
+    expect(playing.hasListener, isFalse);
+  });
+
+  testWidgets('ignores zero', (tester) async {
+    report();
+    at(0);
+    await positions.close();
+    expect(reports, [('start', 60, null), ('stop', 60, null)]);
+  });
+
+  testWidgets('swallows failing reports', (tester) async {
     final errors = <Object>[];
     PlaybackReporter(
       positions: positions.stream,
+      playing: playing.stream,
       start: Duration.zero,
-      interval: Duration.zero,
       onStart: (_) => throw StateError('start'),
-      onProgress: (_) async => throw StateError('progress'),
+      onProgress: (_, __) async => throw StateError('progress'),
       onStop: (_) => Future.error(StateError('stop')),
       onError: errors.add,
     );
-    positions.add(const Duration(seconds: 1));
+    await wait(tester, 5);
     await positions.close();
-    await pumpEventQueue();
+    await tester.pump();
     expect(errors, hasLength(3));
   });
 }

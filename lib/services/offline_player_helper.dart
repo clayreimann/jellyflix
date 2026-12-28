@@ -73,12 +73,15 @@ class OfflinePlayerHelper extends PlayerHelper {
     int ticks(Duration position) => position.inMicroseconds * 10;
     PlaybackReporter(
       positions: player.stream.position,
+      playing: player.stream.playing,
       start: start,
       onStart: (position) =>
           api.reportStartPlayback(ticks(position), info: info),
-      onProgress: (position) => api.reportPlaybackProgress(ticks(position),
+      onProgress: (position, isPaused) => api.reportPlaybackProgress(
+          ticks(position),
           audioStreamIndex: audioStream.index,
           subtitleStreamIndex: subtitle.index,
+          isPaused: isPaused,
           info: info),
       onStop: (position) => api.reportStopPlayback(ticks(position), info: info),
       onError: (e) => logger.verbose("Player: Couldn't report progress: $e"),

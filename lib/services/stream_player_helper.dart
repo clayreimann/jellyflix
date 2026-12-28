@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:jellyflix/services/api_service.dart';
+import 'package:jellyflix/services/playback_reporter.dart';
 import 'package:jellyflix/services/player_helper.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:tentacle/tentacle.dart';
@@ -8,7 +9,6 @@ import 'package:tentacle/tentacle.dart';
 class StreamPlayerHelper extends PlayerHelper {
   late final ApiService _apiService;
   late int bitrate;
-  Timer? playbackTimer;
 
   StreamPlayerHelper(
       {required playbackInfo,
@@ -174,6 +174,8 @@ class StreamPlayerHelper extends PlayerHelper {
 
   @override
   Future<void> initStream(int startTimeTicks) async {
+    // before open, so that no event is missed
+    _report(Duration(microseconds: startTimeTicks ~/ 10));
     String streamUrl = _apiService.getStreamUrl(playbackInfo);
     await player.open(Media(streamUrl,
         httpHeaders: _apiService.getStreamHeaders(playbackInfo),
@@ -193,29 +195,33 @@ class StreamPlayerHelper extends PlayerHelper {
         trackStream?.cancel();
       }
     });
-
-    _apiService.reportStartPlayback(startTimeTicks);
-
-    playbackTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
-      await _apiService.reportPlaybackProgress(
-        player.state.position.inMilliseconds * 10000,
-        audioStreamIndex: audioStream.index,
-        subtitleStreamIndex: subtitle.index,
-      );
-    });
   }
+
+  void _report(Duration start) {
+    int ticks(Duration position) => position.inMicroseconds * 10;
+    // playbackInfo is read per report, as a new stream replaces it
+    PlaybackReporter(
+      positions: player.stream.position,
+      playing: player.stream.playing,
+      start: start,
+      onStart: (position) =>
+          _apiService.reportStartPlayback(ticks(position), info: playbackInfo),
+      onProgress: (position, isPaused) => _apiService.reportPlaybackProgress(
+          ticks(position),
+          audioStreamIndex: audioStream.index,
+          subtitleStreamIndex: subtitle.index,
+          isPaused: isPaused,
+          info: playbackInfo),
+      onStop: (position) async => await _apiService
+          .reportStopPlayback(ticks(position), info: playbackInfo),
+      onError: (e) => logger.verbose("Player: Couldn't report progress: $e"),
+    );
+  }
+
+  // the reporter stops when the player is disposed
+  @override
+  Future<void> completedPlayback() async {}
 
   @override
-  Future<void> completedPlayback() async {
-    playbackTimer?.cancel();
-    await _apiService
-        .reportStopPlayback(player.state.position.inMilliseconds * 10000);
-  }
-
-  @override
-  Future<void> backButtonPressed() async {
-    playbackTimer?.cancel();
-    _apiService
-        .reportStopPlayback(player.state.position.inMilliseconds * 10000);
-  }
+  Future<void> backButtonPressed() async {}
 }
