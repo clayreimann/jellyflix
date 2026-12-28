@@ -17,7 +17,9 @@ class _FakeAuthService implements AuthService {
   String? profileId = 'alice';
 
   @override
-  Future<bool?> checkServerReachable({String? profileId}) => ping.future;
+  Future<bool?> checkServerReachable(
+          {String? profileId, Duration timeout = const Duration(seconds: 2)}) =>
+      ping.future;
 
   @override
   Future<bool> checkAuthentication() async => true;

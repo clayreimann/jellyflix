@@ -985,7 +985,8 @@ class ApiService {
         );
   }
 
-  Future<bool?> ping({User? user}) async {
+  Future<bool?> ping(
+      {User? user, Duration timeout = const Duration(seconds: 2)}) async {
     user ?? _user;
     // returns false if serverAdress is null or server is unreachable
     if (user?.serverAdress == null) {
@@ -997,7 +998,7 @@ class ApiService {
           .get(
             "${user!.serverAdress!}/System/Ping",
           )
-          .timeout(const Duration(seconds: 2));
+          .timeout(timeout);
       if (result.statusCode == 200) {
         return true;
       } else {

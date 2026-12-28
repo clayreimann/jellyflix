@@ -35,6 +35,12 @@ final updateServerReachableProvider =
   var logger = ref.read(loggerProvider);
   final authService = ref.read(authProvider);
   bool? serverReachable = await authService.checkServerReachable();
+  // One dropped ping mustn't throw a signed-in user out of the page.
+  if (serverReachable == false &&
+      ref.read(authStateProvider.notifier).state == AuthState.loggedIn) {
+    serverReachable = await authService.checkServerReachable(
+        timeout: const Duration(seconds: 5));
+  }
   logger.verbose("Auth: Server reachable: $serverReachable");
   if (serverReachable == true) {
     logger.verbose("Auth: Server is reachable");

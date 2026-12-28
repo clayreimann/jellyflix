@@ -262,7 +262,9 @@ class AuthService {
     return profiles;
   }
 
-  Future<bool?> checkServerReachable({String? profileId}) async {
+  Future<bool?> checkServerReachable(
+      {String? profileId,
+      Duration timeout = const Duration(seconds: 2)}) async {
     // get latest element from the stream
     profileId ??= currentProfileid();
     if (profileId == null) {
@@ -272,7 +274,7 @@ class AuthService {
     }
     User? user = _databaseService.get(profileId);
 
-    bool? isReachable = await _apiService.ping(user: user);
+    bool? isReachable = await _apiService.ping(user: user, timeout: timeout);
     _logger.verbose("Auth: Server is reachable: $isReachable");
     return isReachable;
   }
